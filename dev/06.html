@@ -1,0 +1,633 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Clamped Quadratic B-spline Interpolation</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --ink: #1f2933;
+      --muted: #52606d;
+      --panel: #ffffff;
+      --line: #cbd5df;
+      --grid: #e6ecf2;
+      --curve: #cc3f2f;
+      --point: #087f8c;
+      --point-active: #f5a524;
+      --accent: #1769aa;
+      --bg: #f4f7fa;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      font-family: Arial, "Hiragino Sans", "Yu Gothic", Meiryo, sans-serif;
+      color: var(--ink);
+      background: var(--bg);
+    }
+
+    main {
+      width: min(980px, calc(100vw - 32px));
+      margin: 24px auto;
+    }
+
+    h1 {
+      margin: 0 0 12px;
+      font-size: clamp(24px, 4vw, 34px);
+      font-weight: 700;
+      letter-spacing: 0;
+    }
+
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 12px 18px;
+      margin: 0 0 14px;
+      padding: 12px 14px;
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 8px;
+    }
+
+    label {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      color: var(--muted);
+      font-size: 14px;
+    }
+
+    input[type="range"] {
+      width: min(260px, 48vw);
+      accent-color: var(--accent);
+    }
+
+    button {
+      min-height: 34px;
+      padding: 0 14px;
+      border: 1px solid #9fb3c8;
+      border-radius: 6px;
+      color: var(--ink);
+      background: #f8fbfd;
+      font: inherit;
+      cursor: pointer;
+    }
+
+    button:hover {
+      background: #eef5fb;
+    }
+
+    .status {
+      margin-left: auto;
+      color: var(--muted);
+      font-size: 14px;
+    }
+
+    .canvasWrap {
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      overflow: hidden;
+    }
+
+    canvas {
+      display: block;
+      width: 100%;
+      height: min(66vh, 620px);
+      min-height: 420px;
+      touch-action: none;
+      cursor: crosshair;
+    }
+
+    .data {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(155px, 1fr));
+      gap: 8px;
+      margin-top: 12px;
+      color: var(--muted);
+      font-family: Consolas, "Courier New", monospace;
+      font-size: 13px;
+    }
+
+    .data span {
+      padding: 7px 8px;
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      white-space: nowrap;
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Clamped Quadratic B-spline Interpolation</h1>
+
+    <div class="toolbar">
+      <label>
+        points m
+        <input id="pointCount" type="range" min="4" max="15" step="1" value="7">
+        <strong id="pointCountValue">7</strong>
+      </label>
+      <button id="resetButton" type="button">Reset</button>
+      <div class="status" id="statusText">drag an interpolation point</div>
+    </div>
+
+    <div class="canvasWrap">
+      <canvas id="plot" aria-label="clamped quadratic B-spline interpolation plot"></canvas>
+    </div>
+
+    <div class="data" id="pointData"></div>
+  </main>
+
+  <script>
+    const X_MIN = -2;
+    const X_MAX = 2;
+    const Y_MIN = -1;
+    const Y_MAX = 2;
+    const DEGREE = 2;
+    const DELTA_MATH = 1e-5;
+    const CURVE_SAMPLES = 400;
+    const PICK_RADIUS = 14;
+
+    const canvas = document.getElementById("plot");
+    const ctx = canvas.getContext("2d");
+    const countInput = document.getElementById("pointCount");
+    const countValue = document.getElementById("pointCountValue");
+    const resetButton = document.getElementById("resetButton");
+    const statusText = document.getElementById("statusText");
+    const pointData = document.getElementById("pointData");
+
+    let points = [];
+    let lastValidPoints = [];
+    let solution = null;
+    let activeIndex = -1;
+    let pointerId = null;
+    let plot = makePlotBox();
+
+    function clamp(value, min, max) {
+      return Math.min(max, Math.max(min, value));
+    }
+
+    function makePlotBox() {
+      const left = 70;
+      const right = 28;
+      const top = 30;
+      const bottom = 58;
+
+      return {
+        left,
+        right,
+        top,
+        bottom,
+        width: Math.max(1, canvas.width - left - right),
+        height: Math.max(1, canvas.height - top - bottom)
+      };
+    }
+
+    function fitCanvasToDisplay() {
+      const rect = canvas.getBoundingClientRect();
+      const ratio = window.devicePixelRatio || 1;
+      const width = Math.max(320, Math.round(rect.width * ratio));
+      const height = Math.max(360, Math.round(rect.height * ratio));
+
+      if (canvas.width !== width || canvas.height !== height) {
+        canvas.width = width;
+        canvas.height = height;
+      }
+
+      plot = makePlotBox();
+    }
+
+    function xToCanvas(x) {
+      return plot.left + ((x - X_MIN) / (X_MAX - X_MIN)) * plot.width;
+    }
+
+    function yToCanvas(y) {
+      return plot.top + ((Y_MAX - y) / (Y_MAX - Y_MIN)) * plot.height;
+    }
+
+    function canvasToMath(clientX, clientY) {
+      const rect = canvas.getBoundingClientRect();
+      const sx = canvas.width / rect.width;
+      const sy = canvas.height / rect.height;
+      const px = (clientX - rect.left) * sx;
+      const py = (clientY - rect.top) * sy;
+
+      return {
+        x: X_MIN + ((px - plot.left) / plot.width) * (X_MAX - X_MIN),
+        y: Y_MAX - ((py - plot.top) / plot.height) * (Y_MAX - Y_MIN)
+      };
+    }
+
+    function tau(x) {
+      return (x - X_MIN) / (X_MAX - X_MIN);
+    }
+
+    function initializePoints(m) {
+      points = Array.from({ length: m }, (_, i) => {
+        const u = i / (m - 1);
+        const x = X_MIN + (X_MAX - X_MIN) * u;
+        const y = 0.45 + 0.85 * Math.sin(2 * Math.PI * u) * Math.cos(Math.PI * u);
+        return { x, y: clamp(y, Y_MIN, Y_MAX) };
+      });
+
+      points[0].x = X_MIN;
+      points[m - 1].x = X_MAX;
+      updateSolutionOrWarn();
+      lastValidPoints = clonePoints(points);
+      draw();
+    }
+
+    function clonePoints(source) {
+      return source.map(point => ({ x: point.x, y: point.y }));
+    }
+
+    function makeParameters(source) {
+      return source.map(point => tau(point.x));
+    }
+
+    function makeKnots(s) {
+      const m = s.length;
+      const xi = new Array(m + DEGREE + 1).fill(0);
+
+      xi[0] = 0;
+      xi[1] = 0;
+      xi[2] = 0;
+
+      for (let j = 1; j <= m - 3; j++) {
+        xi[j + 2] = 0.5 * (s[j] + s[j + 1]);
+      }
+
+      xi[m] = 1;
+      xi[m + 1] = 1;
+      xi[m + 2] = 1;
+
+      return xi;
+    }
+
+    function basisQuadratic(t, xi, m) {
+      if (Math.abs(t - 1) < 1e-14) {
+        const out = new Array(m).fill(0);
+        out[m - 1] = 1;
+        return out;
+      }
+
+      let basis = new Array(m + 2).fill(0);
+
+      for (let i = 0; i <= m + 1; i++) {
+        basis[i] = xi[i] <= t && t < xi[i + 1] ? 1 : 0;
+      }
+
+      for (let k = 1; k <= DEGREE; k++) {
+        const next = new Array(m + 2 - k).fill(0);
+
+        for (let i = 0; i <= m + 1 - k; i++) {
+          const leftDen = xi[i + k] - xi[i];
+          const rightDen = xi[i + k + 1] - xi[i + 1];
+          let value = 0;
+
+          if (leftDen !== 0) {
+            value += ((t - xi[i]) / leftDen) * basis[i];
+          }
+
+          if (rightDen !== 0) {
+            value += ((xi[i + k + 1] - t) / rightDen) * basis[i + 1];
+          }
+
+          next[i] = value;
+        }
+
+        basis = next;
+      }
+
+      return basis.slice(0, m);
+    }
+
+    function solveLinearSystem(A, b) {
+      const n = A.length;
+      const M = A.map((row, i) => row.slice().concat(b[i]));
+      const eps = 1e-12;
+
+      for (let col = 0; col < n; col++) {
+        let pivot = col;
+        let pivotAbs = Math.abs(M[col][col]);
+
+        for (let row = col + 1; row < n; row++) {
+          const valueAbs = Math.abs(M[row][col]);
+          if (valueAbs > pivotAbs) {
+            pivot = row;
+            pivotAbs = valueAbs;
+          }
+        }
+
+        if (pivotAbs < eps) {
+          throw new Error("singular interpolation matrix");
+        }
+
+        if (pivot !== col) {
+          const tmp = M[col];
+          M[col] = M[pivot];
+          M[pivot] = tmp;
+        }
+
+        for (let row = col + 1; row < n; row++) {
+          const factor = M[row][col] / M[col][col];
+          M[row][col] = 0;
+
+          for (let j = col + 1; j <= n; j++) {
+            M[row][j] -= factor * M[col][j];
+          }
+        }
+      }
+
+      const x = new Array(n).fill(0);
+
+      for (let row = n - 1; row >= 0; row--) {
+        let sum = M[row][n];
+
+        for (let col = row + 1; col < n; col++) {
+          sum -= M[row][col] * x[col];
+        }
+
+        x[row] = sum / M[row][row];
+      }
+
+      return x;
+    }
+
+    function computeSolution(source) {
+      const m = source.length;
+      const s = makeParameters(source);
+      const xi = makeKnots(s);
+      const A = s.map(t => basisQuadratic(t, xi, m));
+      const y = source.map(point => point.y);
+      const coeffs = solveLinearSystem(A, y);
+
+      return { s, xi, coeffs };
+    }
+
+    function evaluateSpline(t) {
+      const basis = basisQuadratic(t, solution.xi, points.length);
+      let value = 0;
+
+      for (let i = 0; i < points.length; i++) {
+        value += solution.coeffs[i] * basis[i];
+      }
+
+      return value;
+    }
+
+    function updateSolutionOrWarn() {
+      try {
+        solution = computeSolution(points);
+        statusText.textContent = "drag an interpolation point";
+        return true;
+      } catch (error) {
+        console.warn("B-spline interpolation failed:", error);
+        statusText.textContent = "interpolation failed";
+        return false;
+      }
+    }
+
+    function currentDelta() {
+      return Math.max(DELTA_MATH, (X_MAX - X_MIN) / plot.width);
+    }
+
+    function applyDraggedPoint(index, x, y) {
+      const backup = clonePoints(points);
+      const m = points.length;
+      const dy = clamp(y, Y_MIN, Y_MAX);
+
+      if (index === 0) {
+        points[index] = { x: X_MIN, y: dy };
+      } else if (index === m - 1) {
+        points[index] = { x: X_MAX, y: dy };
+      } else {
+        const delta = currentDelta();
+        points[index] = {
+          x: clamp(x, points[index - 1].x + delta, points[index + 1].x - delta),
+          y: dy
+        };
+      }
+
+      if (updateSolutionOrWarn()) {
+        lastValidPoints = clonePoints(points);
+      } else {
+        points = backup.length ? backup : clonePoints(lastValidPoints);
+        updateSolutionOrWarn();
+      }
+    }
+
+    function findNearestPoint(clientX, clientY) {
+      const rect = canvas.getBoundingClientRect();
+      const sx = canvas.width / rect.width;
+      const sy = canvas.height / rect.height;
+      const px = (clientX - rect.left) * sx;
+      const py = (clientY - rect.top) * sy;
+      let bestIndex = -1;
+      let bestDistance = Infinity;
+
+      points.forEach((point, index) => {
+        const dx = px - xToCanvas(point.x);
+        const dy = py - yToCanvas(point.y);
+        const distance = Math.hypot(dx, dy);
+
+        if (distance < bestDistance) {
+          bestDistance = distance;
+          bestIndex = index;
+        }
+      });
+
+      return bestDistance <= PICK_RADIUS * (window.devicePixelRatio || 1) ? bestIndex : -1;
+    }
+
+    function drawGrid() {
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      ctx.strokeStyle = getComputedStyle(document.documentElement).getPropertyValue("--grid").trim();
+      ctx.lineWidth = 1;
+
+      for (let x = X_MIN; x <= X_MAX + 1e-9; x += 0.5) {
+        const px = xToCanvas(x);
+        ctx.beginPath();
+        ctx.moveTo(px, plot.top);
+        ctx.lineTo(px, plot.top + plot.height);
+        ctx.stroke();
+      }
+
+      for (let y = Y_MIN; y <= Y_MAX + 1e-9; y += 0.5) {
+        const py = yToCanvas(y);
+        ctx.beginPath();
+        ctx.moveTo(plot.left, py);
+        ctx.lineTo(plot.left + plot.width, py);
+        ctx.stroke();
+      }
+
+      ctx.strokeStyle = "#8fa3b5";
+      ctx.lineWidth = 1.25;
+      ctx.strokeRect(plot.left, plot.top, plot.width, plot.height);
+
+      ctx.strokeStyle = "#5f6f7f";
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(plot.left, yToCanvas(0));
+      ctx.lineTo(plot.left + plot.width, yToCanvas(0));
+      ctx.moveTo(xToCanvas(0), plot.top);
+      ctx.lineTo(xToCanvas(0), plot.top + plot.height);
+      ctx.stroke();
+    }
+
+    function drawLabels() {
+      ctx.fillStyle = "#52606d";
+      ctx.font = `${13 * (window.devicePixelRatio || 1)}px Arial, sans-serif`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "top";
+
+      for (let x = X_MIN; x <= X_MAX + 1e-9; x += 1) {
+        ctx.fillText(x.toFixed(0), xToCanvas(x), plot.top + plot.height + 10);
+      }
+
+      ctx.textAlign = "right";
+      ctx.textBaseline = "middle";
+
+      for (let y = Y_MIN; y <= Y_MAX + 1e-9; y += 0.5) {
+        ctx.fillText(y.toFixed(1), plot.left - 10, yToCanvas(y));
+      }
+
+      ctx.textAlign = "left";
+      ctx.fillText("x", plot.left + plot.width + 8, yToCanvas(0));
+      ctx.textBaseline = "bottom";
+      ctx.fillText("y", xToCanvas(0) + 8, plot.top - 8);
+    }
+
+    function drawCurve() {
+      if (!solution) return;
+
+      ctx.strokeStyle = getComputedStyle(document.documentElement).getPropertyValue("--curve").trim();
+      ctx.lineWidth = 3 * (window.devicePixelRatio || 1);
+      ctx.lineJoin = "round";
+      ctx.lineCap = "round";
+      ctx.beginPath();
+
+      for (let r = 0; r < CURVE_SAMPLES; r++) {
+        const x = X_MIN + ((X_MAX - X_MIN) * r) / (CURVE_SAMPLES - 1);
+        const y = evaluateSpline(tau(x));
+        const px = xToCanvas(x);
+        const py = yToCanvas(y);
+
+        if (r === 0) {
+          ctx.moveTo(px, py);
+        } else {
+          ctx.lineTo(px, py);
+        }
+      }
+
+      ctx.stroke();
+    }
+
+    function drawPoints() {
+      const ratio = window.devicePixelRatio || 1;
+
+      points.forEach((point, index) => {
+        const px = xToCanvas(point.x);
+        const py = yToCanvas(point.y);
+        const radius = (index === activeIndex ? 8 : 7) * ratio;
+
+        ctx.fillStyle = index === activeIndex
+          ? getComputedStyle(document.documentElement).getPropertyValue("--point-active").trim()
+          : getComputedStyle(document.documentElement).getPropertyValue("--point").trim();
+        ctx.beginPath();
+        ctx.arc(px, py, radius, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.strokeStyle = "#ffffff";
+        ctx.lineWidth = 2.5 * ratio;
+        ctx.stroke();
+
+        ctx.fillStyle = "#1f2933";
+        ctx.font = `${12 * ratio}px Arial, sans-serif`;
+        ctx.textAlign = "left";
+        ctx.textBaseline = "bottom";
+        ctx.fillText(`P${index}`, px + 10 * ratio, py - 8 * ratio);
+      });
+    }
+
+    function drawPointData() {
+      pointData.innerHTML = points
+        .map((point, index) => (
+          `<span>P${index}: x=${point.x.toFixed(4)}, y=${point.y.toFixed(4)}</span>`
+        ))
+        .join("");
+    }
+
+    function draw() {
+      fitCanvasToDisplay();
+      drawGrid();
+      drawCurve();
+      drawPoints();
+      drawLabels();
+      drawPointData();
+    }
+
+    canvas.addEventListener("pointerdown", event => {
+      fitCanvasToDisplay();
+      const index = findNearestPoint(event.clientX, event.clientY);
+
+      if (index === -1) return;
+
+      activeIndex = index;
+      pointerId = event.pointerId;
+      canvas.setPointerCapture(pointerId);
+      const math = canvasToMath(event.clientX, event.clientY);
+      applyDraggedPoint(activeIndex, math.x, math.y);
+      draw();
+    });
+
+    canvas.addEventListener("pointermove", event => {
+      if (event.pointerId !== pointerId || activeIndex === -1) return;
+
+      const math = canvasToMath(event.clientX, event.clientY);
+      applyDraggedPoint(activeIndex, math.x, math.y);
+      draw();
+    });
+
+    function endDrag(event) {
+      if (event.pointerId !== pointerId) return;
+
+      if (pointerId !== null && canvas.hasPointerCapture(pointerId)) {
+        canvas.releasePointerCapture(pointerId);
+      }
+
+      activeIndex = -1;
+      pointerId = null;
+      draw();
+    }
+
+    canvas.addEventListener("pointerup", endDrag);
+    canvas.addEventListener("pointercancel", endDrag);
+
+    countInput.addEventListener("input", () => {
+      const m = Number(countInput.value);
+      countValue.textContent = String(m);
+      activeIndex = -1;
+      pointerId = null;
+      initializePoints(m);
+    });
+
+    resetButton.addEventListener("click", () => {
+      initializePoints(Number(countInput.value));
+    });
+
+    window.addEventListener("resize", draw);
+
+    countValue.textContent = countInput.value;
+    initializePoints(Number(countInput.value));
+  </script>
+</body>
+</html>

@@ -1,0 +1,975 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Tensor-product B-spline Surface Editor</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --ink: #1f2933;
+      --muted: #52606d;
+      --panel: #ffffff;
+      --line: #cbd5df;
+      --grid: #e7edf3;
+      --contour: #324a5f;
+      --selected: #f5a524;
+      --accent: #1769aa;
+      --bg: #f4f7fa;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      color: var(--ink);
+      background: var(--bg);
+      font-family: Arial, "Hiragino Sans", "Yu Gothic", Meiryo, sans-serif;
+    }
+
+    main {
+      width: min(1040px, calc(100vw - 32px));
+      margin: 22px auto;
+    }
+
+    h1 {
+      margin: 0 0 12px;
+      font-size: clamp(23px, 3.8vw, 34px);
+      letter-spacing: 0;
+    }
+
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 12px 16px;
+      margin-bottom: 14px;
+      padding: 12px 14px;
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 8px;
+    }
+
+    label {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      color: var(--muted);
+      font-size: 14px;
+    }
+
+    input,
+    button {
+      font: inherit;
+    }
+
+    input[type="range"] {
+      accent-color: var(--accent);
+    }
+
+    #deltaZ {
+      width: min(300px, 46vw);
+    }
+
+    #gridSize {
+      width: 120px;
+    }
+
+    button {
+      min-height: 34px;
+      padding: 0 13px;
+      border: 1px solid #9fb3c8;
+      border-radius: 6px;
+      color: var(--ink);
+      background: #f8fbfd;
+      cursor: pointer;
+    }
+
+    button:hover {
+      background: #eef5fb;
+    }
+
+    .status {
+      margin-left: auto;
+      color: var(--muted);
+      font-size: 14px;
+      white-space: nowrap;
+    }
+
+    .canvasWrap {
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      overflow: hidden;
+    }
+
+    canvas {
+      display: block;
+      width: 100%;
+      height: min(75vh, 760px);
+      min-height: 560px;
+      touch-action: none;
+      cursor: crosshair;
+    }
+
+    .readout {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+      gap: 8px;
+      margin-top: 12px;
+      color: var(--muted);
+      font-family: Consolas, "Courier New", monospace;
+      font-size: 13px;
+    }
+
+    .readout span {
+      padding: 7px 8px;
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      white-space: nowrap;
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Tensor-product B-spline Surface Editor</h1>
+
+    <div class="toolbar">
+      <label>
+        grid
+        <input id="gridSize" type="range" min="4" max="15" step="1" value="7">
+        <strong id="gridSizeValue">7x7</strong>
+      </label>
+
+      <label>
+        delta z
+        <input id="deltaZ" type="range" min="-1" max="1" step="0.001" value="0">
+        <strong id="deltaZValue">0.000</strong>
+      </label>
+
+      <button id="resetHeights" type="button">Reset Heights</button>
+      <button id="clearSelection" type="button">Clear Selection</button>
+      <div class="status" id="statusText">click height handles, or drag a rectangle</div>
+    </div>
+
+    <div class="canvasWrap">
+      <canvas id="plot" aria-label="tensor-product B-spline contour editor"></canvas>
+    </div>
+
+    <div class="readout" id="readout"></div>
+  </main>
+
+  <script>
+    const X_MIN = -2;
+    const X_MAX = 2;
+    const Y_MIN = -2;
+    const Y_MAX = 2;
+    const Z_MIN = -1;
+    const Z_MAX = 2;
+    const DEGREE = 2;
+    const SAMPLE_N = 120;
+    const CONTOUR_COUNT = 15;
+    const HANDLE_RADIUS = 7;
+
+    const canvas = document.getElementById("plot");
+    const ctx = canvas.getContext("2d");
+    const gridSizeInput = document.getElementById("gridSize");
+    const gridSizeValue = document.getElementById("gridSizeValue");
+    const deltaZInput = document.getElementById("deltaZ");
+    const deltaZValue = document.getElementById("deltaZValue");
+    const resetHeightsButton = document.getElementById("resetHeights");
+    const clearSelectionButton = document.getElementById("clearSelection");
+    const statusText = document.getElementById("statusText");
+    const readout = document.getElementById("readout");
+
+    let mx = 7;
+    let my = 7;
+    let xs = [];
+    let ys = [];
+    let us = [];
+    let vs = [];
+    let z = [];
+    let coeffs = [];
+    let lastValidCoeffs = [];
+    let knotsX = [];
+    let knotsY = [];
+    let Ax = [];
+    let Ay = [];
+    let sampleGrid = [];
+    let contourSegments = [];
+    let selected = new Set();
+    let sliderBase = null;
+    let plot = makePlotBox();
+    let selectionDrag = null;
+
+    function clamp(value, min, max) {
+      return Math.min(max, Math.max(min, value));
+    }
+
+    function keyOf(i, j) {
+      return `${i},${j}`;
+    }
+
+    function parseKey(key) {
+      return key.split(",").map(Number);
+    }
+
+    function cssVar(name) {
+      return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+    }
+
+    function fitCanvasToDisplay() {
+      const rect = canvas.getBoundingClientRect();
+      const ratio = window.devicePixelRatio || 1;
+      const width = Math.max(640, Math.round(rect.width * ratio));
+      const height = Math.max(560, Math.round(rect.height * ratio));
+
+      if (canvas.width !== width || canvas.height !== height) {
+        canvas.width = width;
+        canvas.height = height;
+      }
+
+      plot = makePlotBox();
+    }
+
+    function makePlotBox() {
+      const margin = 58;
+      const side = Math.max(1, Math.min(canvas.width, canvas.height) - 2 * margin);
+      const left = 0.5 * (canvas.width - side);
+      const top = 0.5 * (canvas.height - side);
+
+      return { left, top, width: side, height: side };
+    }
+
+    function xToCanvas(x) {
+      return plot.left + ((x - X_MIN) / (X_MAX - X_MIN)) * plot.width;
+    }
+
+    function yToCanvas(y) {
+      return plot.top + ((Y_MAX - y) / (Y_MAX - Y_MIN)) * plot.height;
+    }
+
+    function canvasToWorld(clientX, clientY) {
+      const rect = canvas.getBoundingClientRect();
+      const px = (clientX - rect.left) * (canvas.width / rect.width);
+      const py = (clientY - rect.top) * (canvas.height / rect.height);
+
+      return {
+        px,
+        py,
+        x: X_MIN + ((px - plot.left) / plot.width) * (X_MAX - X_MIN),
+        y: Y_MAX - ((py - plot.top) / plot.height) * (Y_MAX - Y_MIN)
+      };
+    }
+
+    function inPlot(px, py) {
+      return px >= plot.left && px <= plot.left + plot.width
+        && py >= plot.top && py <= plot.top + plot.height;
+    }
+
+    function normalizeX(x) {
+      return (x - X_MIN) / (X_MAX - X_MIN);
+    }
+
+    function normalizeY(y) {
+      return (y - Y_MIN) / (Y_MAX - Y_MIN);
+    }
+
+    function initialHeight(u, v) {
+      return clamp(
+        0.5 + 0.6 * Math.sin(2 * Math.PI * u) * Math.sin(2 * Math.PI * v),
+        Z_MIN,
+        Z_MAX
+      );
+    }
+
+    function initializeGrid(size) {
+      mx = size;
+      my = size;
+      xs = Array.from({ length: mx }, (_, i) => X_MIN + ((X_MAX - X_MIN) * i) / (mx - 1));
+      ys = Array.from({ length: my }, (_, j) => Y_MIN + ((Y_MAX - Y_MIN) * j) / (my - 1));
+      us = xs.map(normalizeX);
+      vs = ys.map(normalizeY);
+      knotsX = makeKnots(us);
+      knotsY = makeKnots(vs);
+      Ax = us.map(u => basisQuadratic(u, knotsX, mx));
+      Ay = vs.map(v => basisQuadratic(v, knotsY, my));
+      resetHeights(false);
+    }
+
+    function resetHeights(keepSelection) {
+      z = Array.from({ length: mx }, (_, i) => (
+        Array.from({ length: my }, (_, j) => initialHeight(us[i], vs[j]))
+      ));
+
+      if (!keepSelection) {
+        selected.clear();
+        resetSlider();
+      }
+
+      recomputeSurface();
+      draw();
+    }
+
+    function makeKnots(params) {
+      const m = params.length;
+      const xi = new Array(m + DEGREE + 1).fill(0);
+      xi[0] = 0;
+      xi[1] = 0;
+      xi[2] = 0;
+
+      for (let a = 1; a <= m - 3; a++) {
+        xi[a + 2] = 0.5 * (params[a] + params[a + 1]);
+      }
+
+      xi[m] = 1;
+      xi[m + 1] = 1;
+      xi[m + 2] = 1;
+      return xi;
+    }
+
+    function basisDegree(t, xi, m, degree) {
+      if (degree === DEGREE && Math.abs(t - 1) < 1e-14) {
+        const out = new Array(m).fill(0);
+        out[m - 1] = 1;
+        return out;
+      }
+
+      let basis = new Array(m + 2).fill(0);
+      for (let i = 0; i <= m + 1; i++) {
+        basis[i] = xi[i] <= t && t < xi[i + 1] ? 1 : 0;
+      }
+
+      for (let k = 1; k <= degree; k++) {
+        const next = new Array(m + 2 - k).fill(0);
+
+        for (let i = 0; i <= m + 1 - k; i++) {
+          const leftDen = xi[i + k] - xi[i];
+          const rightDen = xi[i + k + 1] - xi[i + 1];
+          let value = 0;
+
+          if (leftDen !== 0) {
+            value += ((t - xi[i]) / leftDen) * basis[i];
+          }
+
+          if (rightDen !== 0) {
+            value += ((xi[i + k + 1] - t) / rightDen) * basis[i + 1];
+          }
+
+          next[i] = value;
+        }
+
+        basis = next;
+      }
+
+      return basis;
+    }
+
+    function basisQuadratic(t, xi, m) {
+      return basisDegree(t, xi, m, DEGREE).slice(0, m);
+    }
+
+    function solveLinearSystem(A, b) {
+      const n = A.length;
+      const M = A.map((row, i) => row.slice().concat(b[i]));
+      const eps = 1e-12;
+
+      for (let col = 0; col < n; col++) {
+        let pivot = col;
+        let pivotAbs = Math.abs(M[col][col]);
+
+        for (let row = col + 1; row < n; row++) {
+          const valueAbs = Math.abs(M[row][col]);
+          if (valueAbs > pivotAbs) {
+            pivot = row;
+            pivotAbs = valueAbs;
+          }
+        }
+
+        if (pivotAbs < eps) {
+          throw new Error("singular interpolation matrix");
+        }
+
+        if (pivot !== col) {
+          const tmp = M[col];
+          M[col] = M[pivot];
+          M[pivot] = tmp;
+        }
+
+        for (let row = col + 1; row < n; row++) {
+          const factor = M[row][col] / M[col][col];
+          M[row][col] = 0;
+
+          for (let j = col + 1; j <= n; j++) {
+            M[row][j] -= factor * M[col][j];
+          }
+        }
+      }
+
+      const x = new Array(n).fill(0);
+
+      for (let row = n - 1; row >= 0; row--) {
+        let sum = M[row][n];
+
+        for (let col = row + 1; col < n; col++) {
+          sum -= M[row][col] * x[col];
+        }
+
+        x[row] = sum / M[row][row];
+      }
+
+      return x;
+    }
+
+    function solveMatrixColumns(A, B) {
+      const rows = B.length;
+      const cols = B[0].length;
+      const out = Array.from({ length: rows }, () => new Array(cols).fill(0));
+
+      for (let col = 0; col < cols; col++) {
+        const rhs = B.map(row => row[col]);
+        const sol = solveLinearSystem(A, rhs);
+
+        for (let row = 0; row < rows; row++) {
+          out[row][col] = sol[row];
+        }
+      }
+
+      return out;
+    }
+
+    function transpose(A) {
+      return Array.from({ length: A[0].length }, (_, j) => A.map(row => row[j]));
+    }
+
+    function computeCoefficients() {
+      const W = solveMatrixColumns(Ax, z);
+      const U = solveMatrixColumns(Ay, transpose(W));
+      return transpose(U);
+    }
+
+    function cloneMatrix(A) {
+      return A.map(row => row.slice());
+    }
+
+    function recomputeSurface() {
+      try {
+        coeffs = computeCoefficients();
+        lastValidCoeffs = cloneMatrix(coeffs);
+        sampleSurface();
+        contourSegments = computeContours();
+        updateStatus();
+        return true;
+      } catch (error) {
+        console.warn("Surface coefficient solve failed:", error);
+        coeffs = lastValidCoeffs.length ? cloneMatrix(lastValidCoeffs) : coeffs;
+        updateStatus("coefficient solve failed");
+        return false;
+      }
+    }
+
+    function F(x, y) {
+      const u = clamp(normalizeX(x), 0, 1);
+      const v = clamp(normalizeY(y), 0, 1);
+      const bx = basisQuadratic(u, knotsX, mx);
+      const by = basisQuadratic(v, knotsY, my);
+      let value = 0;
+
+      for (let i = 0; i < mx; i++) {
+        for (let j = 0; j < my; j++) {
+          value += coeffs[i][j] * bx[i] * by[j];
+        }
+      }
+
+      return value;
+    }
+
+    function sampleSurface() {
+      sampleGrid = Array.from({ length: SAMPLE_N }, (_, ix) => {
+        const x = X_MIN + ((X_MAX - X_MIN) * ix) / (SAMPLE_N - 1);
+        return Array.from({ length: SAMPLE_N }, (_, iy) => {
+          const y = Y_MIN + ((Y_MAX - Y_MIN) * iy) / (SAMPLE_N - 1);
+          return F(x, y);
+        });
+      });
+    }
+
+    function contourLevels() {
+      return Array.from({ length: CONTOUR_COUNT }, (_, k) => (
+        Z_MIN + ((Z_MAX - Z_MIN) * k) / (CONTOUR_COUNT - 1)
+      ));
+    }
+
+    function edgeIntersection(level, p1, p2) {
+      const v1 = p1.z;
+      const v2 = p2.z;
+
+      if (!((v1 < level && level <= v2) || (v2 < level && level <= v1))) {
+        return null;
+      }
+
+      const denom = v2 - v1;
+      const t = Math.abs(denom) < 1e-14 ? 0.5 : (level - v1) / denom;
+      return {
+        x: p1.x + t * (p2.x - p1.x),
+        y: p1.y + t * (p2.y - p1.y),
+        level
+      };
+    }
+
+    function computeContours() {
+      const segments = [];
+      const levels = contourLevels();
+
+      for (const level of levels) {
+        for (let ix = 0; ix < SAMPLE_N - 1; ix++) {
+          const x0 = X_MIN + ((X_MAX - X_MIN) * ix) / (SAMPLE_N - 1);
+          const x1 = X_MIN + ((X_MAX - X_MIN) * (ix + 1)) / (SAMPLE_N - 1);
+
+          for (let iy = 0; iy < SAMPLE_N - 1; iy++) {
+            const y0 = Y_MIN + ((Y_MAX - Y_MIN) * iy) / (SAMPLE_N - 1);
+            const y1 = Y_MIN + ((Y_MAX - Y_MIN) * (iy + 1)) / (SAMPLE_N - 1);
+            const p00 = { x: x0, y: y0, z: sampleGrid[ix][iy] };
+            const p10 = { x: x1, y: y0, z: sampleGrid[ix + 1][iy] };
+            const p11 = { x: x1, y: y1, z: sampleGrid[ix + 1][iy + 1] };
+            const p01 = { x: x0, y: y1, z: sampleGrid[ix][iy + 1] };
+            const hits = [
+              edgeIntersection(level, p00, p10),
+              edgeIntersection(level, p10, p11),
+              edgeIntersection(level, p11, p01),
+              edgeIntersection(level, p01, p00)
+            ].filter(Boolean);
+
+            if (hits.length === 2) {
+              segments.push([hits[0], hits[1]]);
+            } else if (hits.length === 4) {
+              segments.push([hits[0], hits[1]], [hits[2], hits[3]]);
+            }
+          }
+        }
+      }
+
+      return segments;
+    }
+
+    function colorForZ(value) {
+      const t = clamp((value - Z_MIN) / (Z_MAX - Z_MIN), 0, 1);
+      const hue = 220 - 190 * t;
+      const light = 46 + 12 * Math.sin(Math.PI * t);
+      return `hsl(${hue}, 70%, ${light}%)`;
+    }
+
+    function resetSlider() {
+      sliderBase = null;
+      deltaZInput.value = "0";
+      deltaZValue.textContent = "0.000";
+    }
+
+    function captureSliderBase() {
+      sliderBase = new Map();
+
+      for (const key of selected) {
+        const [i, j] = parseKey(key);
+        sliderBase.set(key, z[i][j]);
+      }
+    }
+
+    function applyDeltaZ() {
+      if (selected.size === 0) {
+        resetSlider();
+        return;
+      }
+
+      if (!sliderBase) {
+        captureSliderBase();
+      }
+
+      const delta = Number(deltaZInput.value);
+      deltaZValue.textContent = delta.toFixed(3);
+
+      for (const key of selected) {
+        const [i, j] = parseKey(key);
+        const base = sliderBase.get(key);
+        z[i][j] = clamp(base + delta, Z_MIN, Z_MAX);
+      }
+
+      recomputeSurface();
+      draw();
+    }
+
+    function finishSliderEdit() {
+      if (sliderBase) {
+        sliderBase = null;
+        deltaZInput.value = "0";
+        deltaZValue.textContent = "0.000";
+        draw();
+      }
+    }
+
+    function clearSelection() {
+      selected.clear();
+      resetSlider();
+      updateStatus();
+      draw();
+    }
+
+    function setSelection(nextSelection) {
+      selected = nextSelection;
+      resetSlider();
+      updateStatus();
+    }
+
+    function findNearestHandle(px, py) {
+      const ratio = window.devicePixelRatio || 1;
+      const radius = HANDLE_RADIUS * 1.6 * ratio;
+      let best = null;
+      let bestDistance = Infinity;
+
+      for (let i = 0; i < mx; i++) {
+        for (let j = 0; j < my; j++) {
+          const dx = px - xToCanvas(xs[i]);
+          const dy = py - yToCanvas(ys[j]);
+          const distance = Math.hypot(dx, dy);
+
+          if (distance < bestDistance) {
+            bestDistance = distance;
+            best = { i, j };
+          }
+        }
+      }
+
+      return bestDistance <= radius ? best : null;
+    }
+
+    function handlesInRect(rect) {
+      const left = Math.min(rect.x0, rect.x1);
+      const right = Math.max(rect.x0, rect.x1);
+      const top = Math.min(rect.y0, rect.y1);
+      const bottom = Math.max(rect.y0, rect.y1);
+      const out = new Set();
+
+      for (let i = 0; i < mx; i++) {
+        for (let j = 0; j < my; j++) {
+          const px = xToCanvas(xs[i]);
+          const py = yToCanvas(ys[j]);
+
+          if (left <= px && px <= right && top <= py && py <= bottom) {
+            out.add(keyOf(i, j));
+          }
+        }
+      }
+
+      return out;
+    }
+
+    function updateStatus(message) {
+      if (message) {
+        statusText.textContent = message;
+        return;
+      }
+
+      statusText.textContent = selected.size === 0
+        ? "no height handles selected"
+        : `${selected.size} height handle${selected.size === 1 ? "" : "s"} selected`;
+    }
+
+    function updateReadout() {
+      let minZ = Infinity;
+      let maxZ = -Infinity;
+      let sumZ = 0;
+
+      for (let i = 0; i < mx; i++) {
+        for (let j = 0; j < my; j++) {
+          minZ = Math.min(minZ, z[i][j]);
+          maxZ = Math.max(maxZ, z[i][j]);
+          sumZ += z[i][j];
+        }
+      }
+
+      const avgZ = sumZ / (mx * my);
+      readout.innerHTML = [
+        `grid=${mx}x${my}`,
+        `selected=${selected.size}`,
+        `zmin=${minZ.toFixed(4)}`,
+        `zmax=${maxZ.toFixed(4)}`,
+        `zavg=${avgZ.toFixed(4)}`,
+        `contours=${CONTOUR_COUNT}`
+      ].map(text => `<span>${text}</span>`).join("");
+    }
+
+    function drawBackgroundField() {
+      const image = ctx.createImageData(SAMPLE_N, SAMPLE_N);
+
+      for (let ix = 0; ix < SAMPLE_N; ix++) {
+        for (let iy = 0; iy < SAMPLE_N; iy++) {
+          const value = sampleGrid[ix][SAMPLE_N - 1 - iy];
+          const t = clamp((value - Z_MIN) / (Z_MAX - Z_MIN), 0, 1);
+          const r = Math.round(34 + 205 * t);
+          const g = Math.round(82 + 136 * (1 - Math.abs(t - 0.5) * 2));
+          const b = Math.round(178 - 118 * t);
+          const idx = 4 * (iy * SAMPLE_N + ix);
+          image.data[idx] = r;
+          image.data[idx + 1] = g;
+          image.data[idx + 2] = b;
+          image.data[idx + 3] = 72;
+        }
+      }
+
+      const offscreen = document.createElement("canvas");
+      offscreen.width = SAMPLE_N;
+      offscreen.height = SAMPLE_N;
+      offscreen.getContext("2d").putImageData(image, 0, 0);
+      ctx.drawImage(offscreen, plot.left, plot.top, plot.width, plot.height);
+    }
+
+    function drawGrid() {
+      ctx.strokeStyle = cssVar("--grid");
+      ctx.lineWidth = 1;
+
+      for (let k = 0; k <= 8; k++) {
+        const x = X_MIN + ((X_MAX - X_MIN) * k) / 8;
+        const px = xToCanvas(x);
+        ctx.beginPath();
+        ctx.moveTo(px, plot.top);
+        ctx.lineTo(px, plot.top + plot.height);
+        ctx.stroke();
+
+        const y = Y_MIN + ((Y_MAX - Y_MIN) * k) / 8;
+        const py = yToCanvas(y);
+        ctx.beginPath();
+        ctx.moveTo(plot.left, py);
+        ctx.lineTo(plot.left + plot.width, py);
+        ctx.stroke();
+      }
+    }
+
+    function drawFrameAndLabels() {
+      const ratio = window.devicePixelRatio || 1;
+      ctx.strokeStyle = "#8497aa";
+      ctx.lineWidth = 1.25 * ratio;
+      ctx.strokeRect(plot.left, plot.top, plot.width, plot.height);
+
+      ctx.fillStyle = cssVar("--muted");
+      ctx.font = `${12 * ratio}px Arial, sans-serif`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "top";
+
+      for (let x = X_MIN; x <= X_MAX + 1e-9; x += 1) {
+        ctx.fillText(x.toFixed(0), xToCanvas(x), plot.top + plot.height + 10 * ratio);
+      }
+
+      ctx.textAlign = "right";
+      ctx.textBaseline = "middle";
+
+      for (let y = Y_MIN; y <= Y_MAX + 1e-9; y += 1) {
+        ctx.fillText(y.toFixed(0), plot.left - 10 * ratio, yToCanvas(y));
+      }
+
+      ctx.textAlign = "left";
+      ctx.textBaseline = "bottom";
+      ctx.fillText("x", plot.left + plot.width + 10 * ratio, yToCanvas(Y_MIN));
+      ctx.fillText("y", xToCanvas(X_MIN), plot.top - 10 * ratio);
+    }
+
+    function drawContours() {
+      const ratio = window.devicePixelRatio || 1;
+
+      for (const segment of contourSegments) {
+        const level = segment[0].level;
+        const t = clamp((level - Z_MIN) / (Z_MAX - Z_MIN), 0, 1);
+        ctx.strokeStyle = `rgba(36, 55, 74, ${0.38 + 0.42 * t})`;
+        ctx.lineWidth = (level === 0.5 ? 1.8 : 1.05) * ratio;
+        ctx.beginPath();
+        ctx.moveTo(xToCanvas(segment[0].x), yToCanvas(segment[0].y));
+        ctx.lineTo(xToCanvas(segment[1].x), yToCanvas(segment[1].y));
+        ctx.stroke();
+      }
+    }
+
+    function drawHandles() {
+      const ratio = window.devicePixelRatio || 1;
+
+      for (let i = 0; i < mx; i++) {
+        for (let j = 0; j < my; j++) {
+          const key = keyOf(i, j);
+          const isSelected = selected.has(key);
+          const px = xToCanvas(xs[i]);
+          const py = yToCanvas(ys[j]);
+          const radius = (HANDLE_RADIUS + 1.5 * clamp((z[i][j] - Z_MIN) / (Z_MAX - Z_MIN), 0, 1)) * ratio;
+
+          ctx.fillStyle = colorForZ(z[i][j]);
+          ctx.beginPath();
+          ctx.arc(px, py, radius, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.strokeStyle = isSelected ? cssVar("--selected") : "#ffffff";
+          ctx.lineWidth = (isSelected ? 3.4 : 1.8) * ratio;
+          ctx.stroke();
+
+          if (isSelected) {
+            ctx.strokeStyle = "#1f2933";
+            ctx.lineWidth = 1.1 * ratio;
+            ctx.stroke();
+          }
+        }
+      }
+    }
+
+    function drawSelectionRect() {
+      if (!selectionDrag) return;
+
+      const x = Math.min(selectionDrag.x0, selectionDrag.x1);
+      const y = Math.min(selectionDrag.y0, selectionDrag.y1);
+      const w = Math.abs(selectionDrag.x1 - selectionDrag.x0);
+      const h = Math.abs(selectionDrag.y1 - selectionDrag.y0);
+      const ratio = window.devicePixelRatio || 1;
+
+      ctx.fillStyle = "rgba(23, 105, 170, 0.12)";
+      ctx.strokeStyle = "rgba(23, 105, 170, 0.82)";
+      ctx.lineWidth = 1.3 * ratio;
+      ctx.setLineDash([6 * ratio, 4 * ratio]);
+      ctx.fillRect(x, y, w, h);
+      ctx.strokeRect(x, y, w, h);
+      ctx.setLineDash([]);
+    }
+
+    function draw() {
+      fitCanvasToDisplay();
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      drawBackgroundField();
+      drawGrid();
+      drawContours();
+      drawHandles();
+      drawSelectionRect();
+      drawFrameAndLabels();
+      updateReadout();
+    }
+
+    canvas.addEventListener("pointerdown", event => {
+      fitCanvasToDisplay();
+      const p = canvasToWorld(event.clientX, event.clientY);
+      const hit = findNearestHandle(p.px, p.py);
+
+      if (hit) {
+        const key = keyOf(hit.i, hit.j);
+        const next = new Set(selected);
+
+        if (event.shiftKey) {
+          if (next.has(key)) {
+            next.delete(key);
+          } else {
+            next.add(key);
+          }
+        } else {
+          next.clear();
+          next.add(key);
+        }
+
+        setSelection(next);
+        draw();
+        return;
+      }
+
+      if (!inPlot(p.px, p.py)) {
+        return;
+      }
+
+      selectionDrag = {
+        pointerId: event.pointerId,
+        shiftKey: event.shiftKey,
+        x0: p.px,
+        y0: p.py,
+        x1: p.px,
+        y1: p.py,
+        moved: false
+      };
+      canvas.setPointerCapture(event.pointerId);
+      draw();
+    });
+
+    canvas.addEventListener("pointermove", event => {
+      if (!selectionDrag || event.pointerId !== selectionDrag.pointerId) return;
+
+      const p = canvasToWorld(event.clientX, event.clientY);
+      selectionDrag.x1 = clamp(p.px, plot.left, plot.left + plot.width);
+      selectionDrag.y1 = clamp(p.py, plot.top, plot.top + plot.height);
+      selectionDrag.moved = Math.hypot(selectionDrag.x1 - selectionDrag.x0, selectionDrag.y1 - selectionDrag.y0) > 4;
+      draw();
+    });
+
+    function finishSelectionDrag(event) {
+      if (!selectionDrag || event.pointerId !== selectionDrag.pointerId) return;
+
+      if (canvas.hasPointerCapture(event.pointerId)) {
+        canvas.releasePointerCapture(event.pointerId);
+      }
+
+      const drag = selectionDrag;
+      selectionDrag = null;
+
+      if (!drag.moved) {
+        clearSelection();
+        return;
+      }
+
+      const rectSelection = handlesInRect(drag);
+      const next = drag.shiftKey ? new Set(selected) : new Set();
+
+      for (const key of rectSelection) {
+        next.add(key);
+      }
+
+      setSelection(next);
+      draw();
+    }
+
+    canvas.addEventListener("pointerup", finishSelectionDrag);
+    canvas.addEventListener("pointercancel", finishSelectionDrag);
+
+    deltaZInput.addEventListener("pointerdown", () => {
+      if (selected.size > 0) {
+        captureSliderBase();
+      }
+    });
+
+    deltaZInput.addEventListener("input", applyDeltaZ);
+    deltaZInput.addEventListener("change", finishSliderEdit);
+    deltaZInput.addEventListener("pointerup", finishSliderEdit);
+    deltaZInput.addEventListener("keyup", event => {
+      if (event.key === "Enter") finishSliderEdit();
+    });
+
+    resetHeightsButton.addEventListener("click", () => {
+      resetHeights(false);
+    });
+
+    clearSelectionButton.addEventListener("click", clearSelection);
+
+    gridSizeInput.addEventListener("input", () => {
+      const size = Number(gridSizeInput.value);
+      gridSizeValue.textContent = `${size}x${size}`;
+      selected.clear();
+      resetSlider();
+      initializeGrid(size);
+    });
+
+    window.addEventListener("keydown", event => {
+      if (event.key === "Escape") {
+        clearSelection();
+      }
+    });
+
+    window.addEventListener("resize", draw);
+
+    gridSizeValue.textContent = `${gridSizeInput.value}x${gridSizeInput.value}`;
+    fitCanvasToDisplay();
+    initializeGrid(Number(gridSizeInput.value));
+  </script>
+</body>
+</html>

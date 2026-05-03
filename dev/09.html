@@ -1,0 +1,1485 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Gradient Vector Demo</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --ink: #1f2933;
+      --muted: #52606d;
+      --panel: #ffffff;
+      --line: #cbd5df;
+      --grid: #e7edf3;
+      --curve: #cc3f2f;
+      --derivative: #1769aa;
+      --contour: #324a5f;
+      --selected: #f5a524;
+      --probe: #111827;
+      --accent: #1769aa;
+      --bg: #f4f7fa;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      color: var(--ink);
+      background: var(--bg);
+      font-family: Arial, "Hiragino Sans", "Yu Gothic", Meiryo, sans-serif;
+    }
+
+    main {
+      width: min(1830px, calc(100vw - 32px));
+      margin: 20px auto;
+    }
+
+    h1 {
+      margin: 0 0 12px;
+      font-size: clamp(23px, 3.6vw, 34px);
+      letter-spacing: 0;
+    }
+
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 12px 16px;
+      margin-bottom: 14px;
+      padding: 12px 14px;
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 8px;
+    }
+
+    label {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      color: var(--muted);
+      font-size: 14px;
+    }
+
+    input,
+    button {
+      font: inherit;
+    }
+
+    input[type="range"] {
+      accent-color: var(--accent);
+    }
+
+    #deltaZ {
+      width: min(300px, 44vw);
+    }
+
+    button {
+      min-height: 34px;
+      padding: 0 13px;
+      border: 1px solid #9fb3c8;
+      border-radius: 6px;
+      color: var(--ink);
+      background: #f8fbfd;
+      cursor: pointer;
+    }
+
+    button:hover {
+      background: #eef5fb;
+    }
+
+    .status {
+      margin-left: auto;
+      color: var(--muted);
+      font-size: 14px;
+      white-space: nowrap;
+    }
+
+    .canvasWrap {
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      overflow: hidden;
+    }
+
+    canvas {
+      display: block;
+      width: 100%;
+      height: min(117vh, 1230px);
+      min-height: 960px;
+      touch-action: none;
+      cursor: crosshair;
+    }
+
+    .readout {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+      gap: 8px;
+      margin-top: 12px;
+      color: var(--muted);
+      font-family: Consolas, "Courier New", monospace;
+      font-size: 13px;
+    }
+
+    .readout span {
+      padding: 7px 8px;
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      white-space: nowrap;
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Gradient Vector Demo</h1>
+
+    <div class="toolbar">
+      <label>
+        grid
+        <strong>7x7</strong>
+      </label>
+
+      <label>
+        delta z
+        <input id="deltaZ" type="range" min="-1" max="1" step="0.001" value="0">
+        <strong id="deltaZValue">0.000</strong>
+      </label>
+
+      <button id="resetHeights" type="button">Reset Heights</button>
+      <button id="clearSelection" type="button">Clear Selection</button>
+      <button id="sweepP1" type="button">Sweep p1 -></button>
+      <button id="sweepP2" type="button">Sweep p2 ↑</button>
+      <button id="stopSweep" type="button">Stop</button>
+      <div class="status" id="statusText">click contour panel to move probe point</div>
+    </div>
+
+    <div class="canvasWrap">
+      <canvas id="plot" aria-label="gradient vector demo"></canvas>
+    </div>
+
+    <div class="readout" id="readout"></div>
+  </main>
+
+  <script>
+    const X_MIN = -2;
+    const X_MAX = 2;
+    const Y_MIN = -2;
+    const Y_MAX = 2;
+    const Z_MIN = -1;
+    const Z_MAX = 2;
+    const DEGREE = 2;
+    const SAMPLE_N = 120;
+    const CONTOUR_COUNT = 15;
+    const SLICE_N = 300;
+    const HANDLE_RADIUS = 6;
+    const PROBE_RADIUS = 7;
+
+    const canvas = document.getElementById("plot");
+    const ctx = canvas.getContext("2d");
+    const deltaZInput = document.getElementById("deltaZ");
+    const deltaZValue = document.getElementById("deltaZValue");
+    const resetHeightsButton = document.getElementById("resetHeights");
+    const clearSelectionButton = document.getElementById("clearSelection");
+    const sweepP1Button = document.getElementById("sweepP1");
+    const sweepP2Button = document.getElementById("sweepP2");
+    const stopSweepButton = document.getElementById("stopSweep");
+    const statusText = document.getElementById("statusText");
+    const readout = document.getElementById("readout");
+
+    let mx = 7;
+    let my = 7;
+    let xs = [];
+    let ys = [];
+    let us = [];
+    let vs = [];
+    let z = [];
+    let coeffs = [];
+    let lastValidCoeffs = [];
+    let knotsX = [];
+    let knotsY = [];
+    let Ax = [];
+    let Ay = [];
+    let sampleGrid = [];
+    let contourSegments = [];
+    let selected = new Set();
+    let sliderBase = null;
+    let panels = {};
+    let selectionDrag = null;
+    let probeDragging = false;
+    let probePointerId = null;
+    let probePoint = { x1: 0, x2: 0 };
+    let sweepMode = "none";
+    let sweepStep = 0;
+    let sweepTotalSteps = 200;
+    let sweepFixedP1 = 0;
+    let sweepFixedP2 = 0;
+    let sweepReturnPoint = { x1: 0, x2: 0 };
+    let sweepTimerId = null;
+
+    function clamp(value, min, max) {
+      return Math.min(max, Math.max(min, value));
+    }
+
+    function keyOf(i, j) {
+      return `${i},${j}`;
+    }
+
+    function parseKey(key) {
+      return key.split(",").map(Number);
+    }
+
+    function cssVar(name) {
+      return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+    }
+
+    function fitCanvasToDisplay() {
+      const rect = canvas.getBoundingClientRect();
+      const ratio = window.devicePixelRatio || 1;
+      const width = Math.max(1140, Math.round(rect.width * ratio));
+      const height = Math.max(960, Math.round(rect.height * ratio));
+
+      if (canvas.width !== width || canvas.height !== height) {
+        canvas.width = width;
+        canvas.height = height;
+      }
+
+      panels = makePanels();
+    }
+
+    function makePanels() {
+      const pad = 16;
+      const gap = 8;
+      const usableW = canvas.width - 2 * pad - 7 * gap;
+      const usableH = canvas.height - 2 * pad - 7 * gap;
+      const cell = Math.max(1, Math.min(usableW / 8, usableH / 8));
+      const gridW = cell * 8 + gap * 7;
+      const gridH = cell * 8 + gap * 7;
+      const left = 0.5 * (canvas.width - gridW);
+      const top = 0.5 * (canvas.height - gridH);
+
+      function rect(row, col, rowSpan, colSpan, title) {
+        const x = left + (col - 1) * (cell + gap);
+        const y = top + (row - 1) * (cell + gap);
+        const w = colSpan * cell + (colSpan - 1) * gap;
+        const h = rowSpan * cell + (rowSpan - 1) * gap;
+        return makePanel(x, y, w, h, title);
+      }
+
+      return {
+        x1Function: rect(1, 1, 1, 2, "F(x1, p2)"),
+        x1Derivative: rect(2, 1, 1, 2, "partial F / partial x1"),
+        contour: rect(3, 1, 2, 2, "F(x1, x2) contours"),
+        gradient: rect(1, 3, 2, 2, "grad F(p)"),
+        x2Derivative: rect(3, 3, 2, 1, "partial F / partial x2"),
+        x2Function: rect(3, 4, 2, 1, "F(p1, x2)")
+      };
+    }
+
+    function makePanel(x, y, width, height, title) {
+      const margin = { left: 42, right: 14, top: 28, bottom: 30 };
+      return {
+        x,
+        y,
+        width,
+        height,
+        title,
+        plotX: x + margin.left,
+        plotY: y + margin.top,
+        plotW: Math.max(1, width - margin.left - margin.right),
+        plotH: Math.max(1, height - margin.top - margin.bottom)
+      };
+    }
+
+    function xToContour(x) {
+      const p = panels.contour;
+      return p.plotX + ((x - X_MIN) / (X_MAX - X_MIN)) * p.plotW;
+    }
+
+    function yToContour(y) {
+      const p = panels.contour;
+      return p.plotY + ((Y_MAX - y) / (Y_MAX - Y_MIN)) * p.plotH;
+    }
+
+    function mapX(panel, x, min = X_MIN, max = X_MAX) {
+      return panel.plotX + ((x - min) / (max - min)) * panel.plotW;
+    }
+
+    function mapY(panel, y, min, max) {
+      return panel.plotY + ((max - y) / (max - min)) * panel.plotH;
+    }
+
+    function mapRotatedX(panel, value, min, max) {
+      return panel.plotX + ((value - min) / (max - min)) * panel.plotW;
+    }
+
+    function mapRotatedY(panel, x2) {
+      return panel.plotY + ((Y_MAX - x2) / (Y_MAX - Y_MIN)) * panel.plotH;
+    }
+
+    function screenToCanvas(clientX, clientY) {
+      const rect = canvas.getBoundingClientRect();
+      return {
+        px: (clientX - rect.left) * (canvas.width / rect.width),
+        py: (clientY - rect.top) * (canvas.height / rect.height)
+      };
+    }
+
+    function canvasToContourWorld(clientX, clientY) {
+      const p = screenToCanvas(clientX, clientY);
+      const panel = panels.contour;
+      return {
+        px: p.px,
+        py: p.py,
+        x1: X_MIN + ((p.px - panel.plotX) / panel.plotW) * (X_MAX - X_MIN),
+        x2: Y_MAX - ((p.py - panel.plotY) / panel.plotH) * (Y_MAX - Y_MIN)
+      };
+    }
+
+    function inPanelPlot(panel, px, py) {
+      return px >= panel.plotX && px <= panel.plotX + panel.plotW
+        && py >= panel.plotY && py <= panel.plotY + panel.plotH;
+    }
+
+    function normalizeX(x) {
+      return (x - X_MIN) / (X_MAX - X_MIN);
+    }
+
+    function normalizeY(y) {
+      return (y - Y_MIN) / (Y_MAX - Y_MIN);
+    }
+
+    function initialHeight(u, v) {
+      return clamp(
+        0.5 + 0.6 * Math.sin(2 * Math.PI * u) * Math.sin(2 * Math.PI * v),
+        Z_MIN,
+        Z_MAX
+      );
+    }
+
+    function initializeGrid(size) {
+      mx = size;
+      my = size;
+      xs = Array.from({ length: mx }, (_, i) => X_MIN + ((X_MAX - X_MIN) * i) / (mx - 1));
+      ys = Array.from({ length: my }, (_, j) => Y_MIN + ((Y_MAX - Y_MIN) * j) / (my - 1));
+      us = xs.map(normalizeX);
+      vs = ys.map(normalizeY);
+      knotsX = makeKnots(us);
+      knotsY = makeKnots(vs);
+      Ax = us.map(u => basisQuadratic(u, knotsX, mx));
+      Ay = vs.map(v => basisQuadratic(v, knotsY, my));
+      resetHeights(false);
+    }
+
+    function resetHeights(keepSelection) {
+      z = Array.from({ length: mx }, (_, i) => (
+        Array.from({ length: my }, (_, j) => initialHeight(us[i], vs[j]))
+      ));
+
+      if (!keepSelection) {
+        selected.clear();
+        resetSlider();
+      }
+
+      recomputeSurface();
+      draw();
+    }
+
+    function makeKnots(params) {
+      const m = params.length;
+      const xi = new Array(m + DEGREE + 1).fill(0);
+      xi[0] = 0;
+      xi[1] = 0;
+      xi[2] = 0;
+
+      for (let a = 1; a <= m - 3; a++) {
+        xi[a + 2] = 0.5 * (params[a] + params[a + 1]);
+      }
+
+      xi[m] = 1;
+      xi[m + 1] = 1;
+      xi[m + 2] = 1;
+      return xi;
+    }
+
+    function basisDegree(t, xi, m, degree) {
+      if (degree === DEGREE && Math.abs(t - 1) < 1e-14) {
+        const out = new Array(m).fill(0);
+        out[m - 1] = 1;
+        return out;
+      }
+
+      let basis = new Array(m + 2).fill(0);
+      for (let i = 0; i <= m + 1; i++) {
+        basis[i] = xi[i] <= t && t < xi[i + 1] ? 1 : 0;
+      }
+
+      for (let k = 1; k <= degree; k++) {
+        const next = new Array(m + 2 - k).fill(0);
+
+        for (let i = 0; i <= m + 1 - k; i++) {
+          const leftDen = xi[i + k] - xi[i];
+          const rightDen = xi[i + k + 1] - xi[i + 1];
+          let value = 0;
+
+          if (leftDen !== 0) {
+            value += ((t - xi[i]) / leftDen) * basis[i];
+          }
+
+          if (rightDen !== 0) {
+            value += ((xi[i + k + 1] - t) / rightDen) * basis[i + 1];
+          }
+
+          next[i] = value;
+        }
+
+        basis = next;
+      }
+
+      return basis;
+    }
+
+    function basisQuadratic(t, xi, m) {
+      return basisDegree(t, xi, m, DEGREE).slice(0, m);
+    }
+
+    function basisQuadraticDerivative(t, xi, m) {
+      const tEval = t >= 1 ? 1 - 1e-12 : t;
+      const linear = basisDegree(tEval, xi, m, 1);
+      const out = new Array(m).fill(0);
+
+      for (let i = 0; i < m; i++) {
+        const leftDen = xi[i + DEGREE] - xi[i];
+        const rightDen = xi[i + DEGREE + 1] - xi[i + 1];
+
+        if (leftDen !== 0) {
+          out[i] += (DEGREE / leftDen) * linear[i];
+        }
+
+        if (rightDen !== 0) {
+          out[i] -= (DEGREE / rightDen) * linear[i + 1];
+        }
+      }
+
+      return out;
+    }
+
+    function solveLinearSystem(A, b) {
+      const n = A.length;
+      const M = A.map((row, i) => row.slice().concat(b[i]));
+      const eps = 1e-12;
+
+      for (let col = 0; col < n; col++) {
+        let pivot = col;
+        let pivotAbs = Math.abs(M[col][col]);
+
+        for (let row = col + 1; row < n; row++) {
+          const valueAbs = Math.abs(M[row][col]);
+          if (valueAbs > pivotAbs) {
+            pivot = row;
+            pivotAbs = valueAbs;
+          }
+        }
+
+        if (pivotAbs < eps) {
+          throw new Error("singular interpolation matrix");
+        }
+
+        if (pivot !== col) {
+          const tmp = M[col];
+          M[col] = M[pivot];
+          M[pivot] = tmp;
+        }
+
+        for (let row = col + 1; row < n; row++) {
+          const factor = M[row][col] / M[col][col];
+          M[row][col] = 0;
+
+          for (let j = col + 1; j <= n; j++) {
+            M[row][j] -= factor * M[col][j];
+          }
+        }
+      }
+
+      const x = new Array(n).fill(0);
+
+      for (let row = n - 1; row >= 0; row--) {
+        let sum = M[row][n];
+
+        for (let col = row + 1; col < n; col++) {
+          sum -= M[row][col] * x[col];
+        }
+
+        x[row] = sum / M[row][row];
+      }
+
+      return x;
+    }
+
+    function solveMatrixColumns(A, B) {
+      const rows = B.length;
+      const cols = B[0].length;
+      const out = Array.from({ length: rows }, () => new Array(cols).fill(0));
+
+      for (let col = 0; col < cols; col++) {
+        const rhs = B.map(row => row[col]);
+        const sol = solveLinearSystem(A, rhs);
+
+        for (let row = 0; row < rows; row++) {
+          out[row][col] = sol[row];
+        }
+      }
+
+      return out;
+    }
+
+    function transpose(A) {
+      return Array.from({ length: A[0].length }, (_, j) => A.map(row => row[j]));
+    }
+
+    function computeCoefficients() {
+      const W = solveMatrixColumns(Ax, z);
+      const U = solveMatrixColumns(Ay, transpose(W));
+      return transpose(U);
+    }
+
+    function cloneMatrix(A) {
+      return A.map(row => row.slice());
+    }
+
+    function recomputeSurface() {
+      try {
+        coeffs = computeCoefficients();
+        lastValidCoeffs = cloneMatrix(coeffs);
+        sampleSurface();
+        contourSegments = computeContours();
+        updateStatus();
+        return true;
+      } catch (error) {
+        console.warn("Surface coefficient solve failed:", error);
+        coeffs = lastValidCoeffs.length ? cloneMatrix(lastValidCoeffs) : coeffs;
+        updateStatus("coefficient solve failed");
+        return false;
+      }
+    }
+
+    function evalBasis(x1, x2) {
+      const u = clamp(normalizeX(x1), 0, 1);
+      const v = clamp(normalizeY(x2), 0, 1);
+      return {
+        bx: basisQuadratic(u, knotsX, mx),
+        by: basisQuadratic(v, knotsY, my),
+        dbx: basisQuadraticDerivative(u, knotsX, mx),
+        dby: basisQuadraticDerivative(v, knotsY, my)
+      };
+    }
+
+    function F(x1, x2) {
+      const { bx, by } = evalBasis(x1, x2);
+      let value = 0;
+
+      for (let i = 0; i < mx; i++) {
+        for (let j = 0; j < my; j++) {
+          value += coeffs[i][j] * bx[i] * by[j];
+        }
+      }
+
+      return value;
+    }
+
+    function dFdx1(x1, x2) {
+      const { dbx, by } = evalBasis(x1, x2);
+      let value = 0;
+
+      for (let i = 0; i < mx; i++) {
+        for (let j = 0; j < my; j++) {
+          value += coeffs[i][j] * dbx[i] * by[j];
+        }
+      }
+
+      return value / (X_MAX - X_MIN);
+    }
+
+    function dFdx2(x1, x2) {
+      const { bx, dby } = evalBasis(x1, x2);
+      let value = 0;
+
+      for (let i = 0; i < mx; i++) {
+        for (let j = 0; j < my; j++) {
+          value += coeffs[i][j] * bx[i] * dby[j];
+        }
+      }
+
+      return value / (Y_MAX - Y_MIN);
+    }
+
+    function gradientAtProbe() {
+      return {
+        g1: dFdx1(probePoint.x1, probePoint.x2),
+        g2: dFdx2(probePoint.x1, probePoint.x2)
+      };
+    }
+
+    function sampleSurface() {
+      sampleGrid = Array.from({ length: SAMPLE_N }, (_, ix) => {
+        const x = X_MIN + ((X_MAX - X_MIN) * ix) / (SAMPLE_N - 1);
+        return Array.from({ length: SAMPLE_N }, (_, iy) => {
+          const y = Y_MIN + ((Y_MAX - Y_MIN) * iy) / (SAMPLE_N - 1);
+          return F(x, y);
+        });
+      });
+    }
+
+    function contourLevels() {
+      return Array.from({ length: CONTOUR_COUNT }, (_, k) => (
+        Z_MIN + ((Z_MAX - Z_MIN) * k) / (CONTOUR_COUNT - 1)
+      ));
+    }
+
+    function edgeIntersection(level, p1, p2) {
+      const v1 = p1.z;
+      const v2 = p2.z;
+
+      if (!((v1 < level && level <= v2) || (v2 < level && level <= v1))) {
+        return null;
+      }
+
+      const denom = v2 - v1;
+      const t = Math.abs(denom) < 1e-14 ? 0.5 : (level - v1) / denom;
+      return {
+        x: p1.x + t * (p2.x - p1.x),
+        y: p1.y + t * (p2.y - p1.y),
+        level
+      };
+    }
+
+    function computeContours() {
+      const segments = [];
+      const levels = contourLevels();
+
+      for (const level of levels) {
+        for (let ix = 0; ix < SAMPLE_N - 1; ix++) {
+          const x0 = X_MIN + ((X_MAX - X_MIN) * ix) / (SAMPLE_N - 1);
+          const x1 = X_MIN + ((X_MAX - X_MIN) * (ix + 1)) / (SAMPLE_N - 1);
+
+          for (let iy = 0; iy < SAMPLE_N - 1; iy++) {
+            const y0 = Y_MIN + ((Y_MAX - Y_MIN) * iy) / (SAMPLE_N - 1);
+            const y1 = Y_MIN + ((Y_MAX - Y_MIN) * (iy + 1)) / (SAMPLE_N - 1);
+            const p00 = { x: x0, y: y0, z: sampleGrid[ix][iy] };
+            const p10 = { x: x1, y: y0, z: sampleGrid[ix + 1][iy] };
+            const p11 = { x: x1, y: y1, z: sampleGrid[ix + 1][iy + 1] };
+            const p01 = { x: x0, y: y1, z: sampleGrid[ix][iy + 1] };
+            const hits = [
+              edgeIntersection(level, p00, p10),
+              edgeIntersection(level, p10, p11),
+              edgeIntersection(level, p11, p01),
+              edgeIntersection(level, p01, p00)
+            ].filter(Boolean);
+
+            if (hits.length === 2) {
+              segments.push([hits[0], hits[1]]);
+            } else if (hits.length === 4) {
+              segments.push([hits[0], hits[1]], [hits[2], hits[3]]);
+            }
+          }
+        }
+      }
+
+      return segments;
+    }
+
+    function colorForZ(value) {
+      const t = clamp((value - Z_MIN) / (Z_MAX - Z_MIN), 0, 1);
+      const hue = 220 - 190 * t;
+      const light = 46 + 12 * Math.sin(Math.PI * t);
+      return `hsl(${hue}, 70%, ${light}%)`;
+    }
+
+    function resetSlider() {
+      sliderBase = null;
+      deltaZInput.value = "0";
+      deltaZValue.textContent = "0.000";
+    }
+
+    function captureSliderBase() {
+      sliderBase = new Map();
+
+      for (const key of selected) {
+        const [i, j] = parseKey(key);
+        sliderBase.set(key, z[i][j]);
+      }
+    }
+
+    function applyDeltaZ() {
+      if (selected.size === 0) {
+        resetSlider();
+        return;
+      }
+
+      if (!sliderBase) {
+        captureSliderBase();
+      }
+
+      const delta = Number(deltaZInput.value);
+      deltaZValue.textContent = delta.toFixed(3);
+
+      for (const key of selected) {
+        const [i, j] = parseKey(key);
+        z[i][j] = clamp(sliderBase.get(key) + delta, Z_MIN, Z_MAX);
+      }
+
+      recomputeSurface();
+      draw();
+    }
+
+    function finishSliderEdit() {
+      if (!sliderBase) return;
+      sliderBase = null;
+      deltaZInput.value = "0";
+      deltaZValue.textContent = "0.000";
+      draw();
+    }
+
+    function clearSelection() {
+      selected.clear();
+      resetSlider();
+      updateStatus();
+      draw();
+    }
+
+    function setSelection(nextSelection) {
+      selected = nextSelection;
+      resetSlider();
+      updateStatus();
+    }
+
+    function setProbePoint(x1, x2) {
+      probePoint.x1 = clamp(x1, X_MIN, X_MAX);
+      probePoint.x2 = clamp(x2, Y_MIN, Y_MAX);
+      updateStatus();
+    }
+
+    function stopSweep(restoreProbe = true) {
+      if (sweepTimerId !== null) {
+        clearInterval(sweepTimerId);
+        sweepTimerId = null;
+      }
+
+      if (sweepMode !== "none" && restoreProbe) {
+        setProbePoint(sweepReturnPoint.x1, sweepReturnPoint.x2);
+      }
+
+      sweepMode = "none";
+      updateStatus();
+    }
+
+    function advanceSweep() {
+      if (sweepMode === "none") return;
+
+      const value = X_MIN + ((X_MAX - X_MIN) * sweepStep) / sweepTotalSteps;
+
+      if (sweepMode === "p1") {
+        setProbePoint(value, sweepFixedP2);
+      } else if (sweepMode === "p2") {
+        setProbePoint(sweepFixedP1, value);
+      }
+
+      draw();
+
+      if (sweepStep >= sweepTotalSteps) {
+        stopSweep(true);
+        draw();
+        return;
+      }
+
+      sweepStep++;
+    }
+
+    function startSweep(mode) {
+      stopSweep(true);
+      selectionDrag = null;
+      probeDragging = false;
+      probePointerId = null;
+      sliderBase = null;
+      deltaZInput.value = "0";
+      deltaZValue.textContent = "0.000";
+
+      sweepMode = mode;
+      sweepStep = 0;
+      sweepTotalSteps = 200;
+      sweepReturnPoint = { x1: probePoint.x1, x2: probePoint.x2 };
+
+      if (mode === "p1") {
+        sweepFixedP2 = probePoint.x2;
+      } else {
+        sweepFixedP1 = probePoint.x1;
+      }
+
+      advanceSweep();
+      sweepTimerId = setInterval(advanceSweep, 20);
+    }
+
+    function findNearestHeightHandle(px, py) {
+      const ratio = window.devicePixelRatio || 1;
+      const radius = HANDLE_RADIUS * 1.8 * ratio;
+      let best = null;
+      let bestDistance = Infinity;
+
+      for (let i = 0; i < mx; i++) {
+        for (let j = 0; j < my; j++) {
+          const dx = px - xToContour(xs[i]);
+          const dy = py - yToContour(ys[j]);
+          const distance = Math.hypot(dx, dy);
+
+          if (distance < bestDistance) {
+            bestDistance = distance;
+            best = { i, j };
+          }
+        }
+      }
+
+      return bestDistance <= radius ? best : null;
+    }
+
+    function isNearProbe(px, py) {
+      const ratio = window.devicePixelRatio || 1;
+      const dx = px - xToContour(probePoint.x1);
+      const dy = py - yToContour(probePoint.x2);
+      return Math.hypot(dx, dy) <= PROBE_RADIUS * 1.5 * ratio;
+    }
+
+    function handlesInRect(rect) {
+      const left = Math.min(rect.x0, rect.x1);
+      const right = Math.max(rect.x0, rect.x1);
+      const top = Math.min(rect.y0, rect.y1);
+      const bottom = Math.max(rect.y0, rect.y1);
+      const out = new Set();
+
+      for (let i = 0; i < mx; i++) {
+        for (let j = 0; j < my; j++) {
+          const px = xToContour(xs[i]);
+          const py = yToContour(ys[j]);
+
+          if (left <= px && px <= right && top <= py && py <= bottom) {
+            out.add(keyOf(i, j));
+          }
+        }
+      }
+
+      return out;
+    }
+
+    function functionSliceX1() {
+      return Array.from({ length: SLICE_N }, (_, r) => {
+        const x1 = X_MIN + ((X_MAX - X_MIN) * r) / (SLICE_N - 1);
+        return { x: x1, y: F(x1, probePoint.x2) };
+      });
+    }
+
+    function derivativeSliceX1() {
+      return Array.from({ length: SLICE_N }, (_, r) => {
+        const x1 = X_MIN + ((X_MAX - X_MIN) * r) / (SLICE_N - 1);
+        return { x: x1, y: dFdx1(x1, probePoint.x2) };
+      });
+    }
+
+    function functionSliceX2() {
+      return Array.from({ length: SLICE_N }, (_, r) => {
+        const x2 = Y_MIN + ((Y_MAX - Y_MIN) * r) / (SLICE_N - 1);
+        return { x2, value: F(probePoint.x1, x2) };
+      });
+    }
+
+    function derivativeSliceX2() {
+      return Array.from({ length: SLICE_N }, (_, r) => {
+        const x2 = Y_MIN + ((Y_MAX - Y_MIN) * r) / (SLICE_N - 1);
+        return { x2, value: dFdx2(probePoint.x1, x2) };
+      });
+    }
+
+    function valueRange(samples, getValue, includeZero) {
+      let min = Math.min(...samples.map(getValue));
+      let max = Math.max(...samples.map(getValue));
+
+      if (includeZero) {
+        min = Math.min(min, 0);
+        max = Math.max(max, 0);
+      }
+
+      if (!Number.isFinite(min) || !Number.isFinite(max)) {
+        min = -1;
+        max = 1;
+      }
+
+      if (Math.abs(max - min) < 1e-9) {
+        min -= 1;
+        max += 1;
+      }
+
+      const pad = 0.12 * (max - min);
+      return { min: min - pad, max: max + pad };
+    }
+
+    function updateStatus(message) {
+      if (message) {
+        statusText.textContent = message;
+        return;
+      }
+
+      const g = gradientAtProbe();
+      const sweepText = sweepMode === "none" ? "" : `, sweep=${sweepMode} ${sweepStep}/${sweepTotalSteps}`;
+      statusText.textContent = `p=(${probePoint.x1.toFixed(3)}, ${probePoint.x2.toFixed(3)}), grad=(${g.g1.toFixed(3)}, ${g.g2.toFixed(3)}), selected=${selected.size}${sweepText}`;
+    }
+
+    function updateReadout() {
+      const f = F(probePoint.x1, probePoint.x2);
+      const g = gradientAtProbe();
+      const norm = Math.hypot(g.g1, g.g2);
+      readout.innerHTML = [
+        `p1=${probePoint.x1.toFixed(6)}`,
+        `p2=${probePoint.x2.toFixed(6)}`,
+        `F(p)=${f.toFixed(6)}`,
+        `dF/dx1=${g.g1.toFixed(6)}`,
+        `dF/dx2=${g.g2.toFixed(6)}`,
+        `|grad|=${norm.toFixed(6)}`,
+        `grid=${mx}x${my}`,
+        `selected=${selected.size}`,
+        `sweep=${sweepMode}`
+      ].map(text => `<span>${text}</span>`).join("");
+    }
+
+    function drawPanelShell(panel) {
+      const ratio = window.devicePixelRatio || 1;
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(panel.x, panel.y, panel.width, panel.height);
+      ctx.strokeStyle = cssVar("--line");
+      ctx.lineWidth = 1 * ratio;
+      ctx.strokeRect(panel.x, panel.y, panel.width, panel.height);
+
+      ctx.fillStyle = cssVar("--ink");
+      ctx.font = `${12 * ratio}px Arial, sans-serif`;
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
+      ctx.fillText(panel.title, panel.x + 10 * ratio, panel.y + 15 * ratio);
+
+      ctx.strokeStyle = cssVar("--line");
+      ctx.strokeRect(panel.plotX, panel.plotY, panel.plotW, panel.plotH);
+    }
+
+    function drawGrid(panel, xSteps = 4, ySteps = 4) {
+      ctx.strokeStyle = cssVar("--grid");
+      ctx.lineWidth = 1;
+
+      for (let i = 0; i <= xSteps; i++) {
+        const px = panel.plotX + (panel.plotW * i) / xSteps;
+        ctx.beginPath();
+        ctx.moveTo(px, panel.plotY);
+        ctx.lineTo(px, panel.plotY + panel.plotH);
+        ctx.stroke();
+      }
+
+      for (let i = 0; i <= ySteps; i++) {
+        const py = panel.plotY + (panel.plotH * i) / ySteps;
+        ctx.beginPath();
+        ctx.moveTo(panel.plotX, py);
+        ctx.lineTo(panel.plotX + panel.plotW, py);
+        ctx.stroke();
+      }
+    }
+
+    function drawAxesLabels(panel, xMin, xMax, yMin, yMax) {
+      const ratio = window.devicePixelRatio || 1;
+      ctx.fillStyle = cssVar("--muted");
+      ctx.font = `${10 * ratio}px Arial, sans-serif`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "top";
+      ctx.fillText(xMin.toFixed(0), mapX(panel, xMin, xMin, xMax), panel.plotY + panel.plotH + 6 * ratio);
+      ctx.fillText(xMax.toFixed(0), mapX(panel, xMax, xMin, xMax), panel.plotY + panel.plotH + 6 * ratio);
+      ctx.textAlign = "right";
+      ctx.textBaseline = "middle";
+      ctx.fillText(yMin.toFixed(1), panel.plotX - 6 * ratio, mapY(panel, yMin, yMin, yMax));
+      ctx.fillText(yMax.toFixed(1), panel.plotX - 6 * ratio, mapY(panel, yMax, yMin, yMax));
+    }
+
+    function drawPolyline(panel, samples, getX, getY, xMin, xMax, yMin, yMax, color, width) {
+      const ratio = window.devicePixelRatio || 1;
+      ctx.strokeStyle = color;
+      ctx.lineWidth = width * ratio;
+      ctx.lineJoin = "round";
+      ctx.lineCap = "round";
+      ctx.beginPath();
+
+      samples.forEach((sample, index) => {
+        const px = mapX(panel, getX(sample), xMin, xMax);
+        const py = mapY(panel, getY(sample), yMin, yMax);
+        if (index === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      });
+
+      ctx.stroke();
+    }
+
+    function drawRotatedPolyline(panel, samples, getX2, getValue, valueMin, valueMax, color, width) {
+      const ratio = window.devicePixelRatio || 1;
+      ctx.strokeStyle = color;
+      ctx.lineWidth = width * ratio;
+      ctx.lineJoin = "round";
+      ctx.lineCap = "round";
+      ctx.beginPath();
+
+      samples.forEach((sample, index) => {
+        const px = mapRotatedX(panel, getValue(sample), valueMin, valueMax);
+        const py = mapRotatedY(panel, getX2(sample));
+        if (index === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      });
+
+      ctx.stroke();
+    }
+
+    function drawMarker(x, y, radius, fill, stroke = "#ffffff", lineWidth = 2) {
+      const ratio = window.devicePixelRatio || 1;
+      ctx.fillStyle = fill;
+      ctx.beginPath();
+      ctx.arc(x, y, radius * ratio, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = stroke;
+      ctx.lineWidth = lineWidth * ratio;
+      ctx.stroke();
+    }
+
+    function drawArrow(x0, y0, x1, y1, color, width) {
+      const ratio = window.devicePixelRatio || 1;
+      const angle = Math.atan2(y1 - y0, x1 - x0);
+      const head = 10 * ratio;
+
+      ctx.strokeStyle = color;
+      ctx.fillStyle = color;
+      ctx.lineWidth = width * ratio;
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.moveTo(x0, y0);
+      ctx.lineTo(x1, y1);
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(x1 - head * Math.cos(angle - Math.PI / 6), y1 - head * Math.sin(angle - Math.PI / 6));
+      ctx.lineTo(x1 - head * Math.cos(angle + Math.PI / 6), y1 - head * Math.sin(angle + Math.PI / 6));
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    function drawBackgroundField() {
+      const panel = panels.contour;
+      const image = ctx.createImageData(SAMPLE_N, SAMPLE_N);
+
+      for (let ix = 0; ix < SAMPLE_N; ix++) {
+        for (let iy = 0; iy < SAMPLE_N; iy++) {
+          const value = sampleGrid[ix][SAMPLE_N - 1 - iy];
+          const t = clamp((value - Z_MIN) / (Z_MAX - Z_MIN), 0, 1);
+          const r = Math.round(34 + 205 * t);
+          const g = Math.round(82 + 136 * (1 - Math.abs(t - 0.5) * 2));
+          const b = Math.round(178 - 118 * t);
+          const idx = 4 * (iy * SAMPLE_N + ix);
+          image.data[idx] = r;
+          image.data[idx + 1] = g;
+          image.data[idx + 2] = b;
+          image.data[idx + 3] = 72;
+        }
+      }
+
+      const offscreen = document.createElement("canvas");
+      offscreen.width = SAMPLE_N;
+      offscreen.height = SAMPLE_N;
+      offscreen.getContext("2d").putImageData(image, 0, 0);
+      ctx.drawImage(offscreen, panel.plotX, panel.plotY, panel.plotW, panel.plotH);
+    }
+
+    function drawContours() {
+      const ratio = window.devicePixelRatio || 1;
+
+      for (const segment of contourSegments) {
+        const level = segment[0].level;
+        const t = clamp((level - Z_MIN) / (Z_MAX - Z_MIN), 0, 1);
+        ctx.strokeStyle = `rgba(36, 55, 74, ${0.38 + 0.42 * t})`;
+        ctx.lineWidth = (level === 0.5 ? 1.8 : 1.05) * ratio;
+        ctx.beginPath();
+        ctx.moveTo(xToContour(segment[0].x), yToContour(segment[0].y));
+        ctx.lineTo(xToContour(segment[1].x), yToContour(segment[1].y));
+        ctx.stroke();
+      }
+    }
+
+    function drawHeightHandles() {
+      const ratio = window.devicePixelRatio || 1;
+
+      for (let i = 0; i < mx; i++) {
+        for (let j = 0; j < my; j++) {
+          const key = keyOf(i, j);
+          const isSelected = selected.has(key);
+          const px = xToContour(xs[i]);
+          const py = yToContour(ys[j]);
+          const radius = (HANDLE_RADIUS + 1.5 * clamp((z[i][j] - Z_MIN) / (Z_MAX - Z_MIN), 0, 1)) * ratio;
+
+          ctx.fillStyle = colorForZ(z[i][j]);
+          ctx.beginPath();
+          ctx.arc(px, py, radius, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.strokeStyle = isSelected ? cssVar("--selected") : "#ffffff";
+          ctx.lineWidth = (isSelected ? 3.3 : 1.7) * ratio;
+          ctx.stroke();
+
+          if (isSelected) {
+            ctx.strokeStyle = "#1f2933";
+            ctx.lineWidth = 1.1 * ratio;
+            ctx.stroke();
+          }
+        }
+      }
+    }
+
+    function drawProbeOnContour() {
+      const ratio = window.devicePixelRatio || 1;
+      const px = xToContour(probePoint.x1);
+      const py = yToContour(probePoint.x2);
+      const g = gradientAtProbe();
+      const norm = Math.hypot(g.g1, g.g2);
+
+      ctx.strokeStyle = "rgba(17,24,39,0.72)";
+      ctx.lineWidth = 1.4 * ratio;
+      ctx.setLineDash([7 * ratio, 5 * ratio]);
+      ctx.beginPath();
+      ctx.moveTo(px, panels.contour.plotY);
+      ctx.lineTo(px, panels.contour.plotY + panels.contour.plotH);
+      ctx.moveTo(panels.contour.plotX, py);
+      ctx.lineTo(panels.contour.plotX + panels.contour.plotW, py);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      ctx.fillStyle = cssVar("--probe");
+      ctx.beginPath();
+      ctx.arc(px, py, PROBE_RADIUS * ratio, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = "#ffffff";
+      ctx.lineWidth = 1.8 * ratio;
+      ctx.stroke();
+
+      if (norm > 1e-10) {
+        const scale = (0.22 * panels.contour.plotW) / norm;
+        drawArrow(px, py, px + g.g1 * scale, py - g.g2 * scale, "rgba(17,24,39,0.75)", 2);
+      }
+    }
+
+    function drawSelectionRect() {
+      if (!selectionDrag || !selectionDrag.moved) return;
+
+      const x = Math.min(selectionDrag.x0, selectionDrag.x1);
+      const y = Math.min(selectionDrag.y0, selectionDrag.y1);
+      const w = Math.abs(selectionDrag.x1 - selectionDrag.x0);
+      const h = Math.abs(selectionDrag.y1 - selectionDrag.y0);
+      const ratio = window.devicePixelRatio || 1;
+
+      ctx.fillStyle = "rgba(23, 105, 170, 0.12)";
+      ctx.strokeStyle = "rgba(23, 105, 170, 0.82)";
+      ctx.lineWidth = 1.3 * ratio;
+      ctx.setLineDash([6 * ratio, 4 * ratio]);
+      ctx.fillRect(x, y, w, h);
+      ctx.strokeRect(x, y, w, h);
+      ctx.setLineDash([]);
+    }
+
+    function drawContourPanel() {
+      const panel = panels.contour;
+      drawPanelShell(panel);
+      drawBackgroundField();
+      drawGrid(panel, 4, 4);
+      drawContours();
+      drawHeightHandles();
+      drawProbeOnContour();
+      drawSelectionRect();
+      drawAxesLabels(panel, X_MIN, X_MAX, Y_MIN, Y_MAX);
+    }
+
+    function drawX1FunctionPanel(samples) {
+      const panel = panels.x1Function;
+      drawPanelShell(panel);
+      drawGrid(panel, 4, 3);
+      drawPolyline(panel, samples, s => s.x, s => s.y, X_MIN, X_MAX, Z_MIN, Z_MAX, cssVar("--curve"), 2.2);
+      drawMarker(mapX(panel, probePoint.x1), mapY(panel, F(probePoint.x1, probePoint.x2), Z_MIN, Z_MAX), 5, cssVar("--probe"));
+      drawAxesLabels(panel, X_MIN, X_MAX, Z_MIN, Z_MAX);
+    }
+
+    function drawX1DerivativePanel(samples, range) {
+      const panel = panels.x1Derivative;
+      drawPanelShell(panel);
+      drawGrid(panel, 4, 3);
+      ctx.strokeStyle = "#6b7c8f";
+      ctx.beginPath();
+      ctx.moveTo(panel.plotX, mapY(panel, 0, range.min, range.max));
+      ctx.lineTo(panel.plotX + panel.plotW, mapY(panel, 0, range.min, range.max));
+      ctx.stroke();
+      drawPolyline(panel, samples, s => s.x, s => s.y, X_MIN, X_MAX, range.min, range.max, cssVar("--derivative"), 2.1);
+      drawMarker(mapX(panel, probePoint.x1), mapY(panel, dFdx1(probePoint.x1, probePoint.x2), range.min, range.max), 5, cssVar("--probe"));
+      drawAxesLabels(panel, X_MIN, X_MAX, range.min, range.max);
+    }
+
+    function drawX2FunctionPanel(samples) {
+      const panel = panels.x2Function;
+      drawPanelShell(panel);
+      drawGrid(panel, 3, 4);
+      drawRotatedPolyline(panel, samples, s => s.x2, s => s.value, Z_MIN, Z_MAX, cssVar("--curve"), 2.1);
+      drawMarker(
+        mapRotatedX(panel, F(probePoint.x1, probePoint.x2), Z_MIN, Z_MAX),
+        mapRotatedY(panel, probePoint.x2),
+        5,
+        cssVar("--probe")
+      );
+    }
+
+    function drawX2DerivativePanel(samples, range) {
+      const panel = panels.x2Derivative;
+      drawPanelShell(panel);
+      drawGrid(panel, 3, 4);
+      ctx.strokeStyle = "#6b7c8f";
+      ctx.beginPath();
+      ctx.moveTo(mapRotatedX(panel, 0, range.min, range.max), panel.plotY);
+      ctx.lineTo(mapRotatedX(panel, 0, range.min, range.max), panel.plotY + panel.plotH);
+      ctx.stroke();
+      drawRotatedPolyline(panel, samples, s => s.x2, s => s.value, range.min, range.max, cssVar("--derivative"), 2.1);
+      drawMarker(
+        mapRotatedX(panel, dFdx2(probePoint.x1, probePoint.x2), range.min, range.max),
+        mapRotatedY(panel, probePoint.x2),
+        5,
+        cssVar("--probe")
+      );
+    }
+
+    function drawGradientPanel() {
+      const panel = panels.gradient;
+      const ratio = window.devicePixelRatio || 1;
+      drawPanelShell(panel);
+
+      const cx = panel.plotX + panel.plotW / 2;
+      const cy = panel.plotY + panel.plotH / 2;
+      const radius = Math.min(panel.plotW, panel.plotH) * 0.38;
+      const g = gradientAtProbe();
+      const norm = Math.hypot(g.g1, g.g2);
+
+      ctx.strokeStyle = cssVar("--grid");
+      ctx.lineWidth = 1 * ratio;
+      ctx.beginPath();
+      ctx.moveTo(panel.plotX, cy);
+      ctx.lineTo(panel.plotX + panel.plotW, cy);
+      ctx.moveTo(cx, panel.plotY);
+      ctx.lineTo(cx, panel.plotY + panel.plotH);
+      ctx.stroke();
+
+      ctx.strokeStyle = "#b5c0cc";
+      ctx.beginPath();
+      ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+      ctx.stroke();
+
+      if (norm > 1e-10) {
+        const scale = (0.7 * radius) / norm;
+        drawArrow(cx, cy, cx + g.g1 * scale, cy - g.g2 * scale, cssVar("--probe"), 3);
+      } else {
+        drawMarker(cx, cy, 4, cssVar("--probe"));
+      }
+
+      ctx.fillStyle = cssVar("--muted");
+      ctx.font = `${12 * ratio}px Arial, sans-serif`;
+      ctx.textAlign = "left";
+      ctx.textBaseline = "top";
+      ctx.fillText(`|grad F(p)| = ${norm.toFixed(5)}`, panel.plotX + 10 * ratio, panel.plotY + 10 * ratio);
+      ctx.fillText(`(${g.g1.toFixed(5)}, ${g.g2.toFixed(5)})`, panel.plotX + 10 * ratio, panel.plotY + 28 * ratio);
+    }
+
+    function draw() {
+      fitCanvasToDisplay();
+      if (!coeffs.length) return;
+
+      const x1F = functionSliceX1();
+      const x1D = derivativeSliceX1();
+      const x2F = functionSliceX2();
+      const x2D = derivativeSliceX2();
+      const x1DRange = valueRange(x1D, s => s.y, true);
+      const x2DRange = valueRange(x2D, s => s.value, true);
+
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      drawX1FunctionPanel(x1F);
+      drawX1DerivativePanel(x1D, x1DRange);
+      drawGradientPanel();
+      drawContourPanel();
+      drawX2DerivativePanel(x2D, x2DRange);
+      drawX2FunctionPanel(x2F);
+      updateReadout();
+    }
+
+    canvas.addEventListener("pointerdown", event => {
+      if (sweepMode !== "none") return;
+
+      fitCanvasToDisplay();
+      const p = canvasToContourWorld(event.clientX, event.clientY);
+      const hit = findNearestHeightHandle(p.px, p.py);
+
+      if (hit) {
+        const key = keyOf(hit.i, hit.j);
+        const next = new Set(selected);
+
+        if (event.shiftKey) {
+          if (next.has(key)) next.delete(key);
+          else next.add(key);
+        } else {
+          next.clear();
+          next.add(key);
+        }
+
+        setSelection(next);
+        draw();
+        return;
+      }
+
+      if (!inPanelPlot(panels.contour, p.px, p.py)) {
+        return;
+      }
+
+      if (isNearProbe(p.px, p.py)) {
+        probeDragging = true;
+        probePointerId = event.pointerId;
+        canvas.setPointerCapture(event.pointerId);
+        return;
+      }
+
+      selectionDrag = {
+        pointerId: event.pointerId,
+        shiftKey: event.shiftKey,
+        x0: p.px,
+        y0: p.py,
+        x1: p.px,
+        y1: p.py,
+        moved: false,
+        startX1: clamp(p.x1, X_MIN, X_MAX),
+        startX2: clamp(p.x2, Y_MIN, Y_MAX)
+      };
+      canvas.setPointerCapture(event.pointerId);
+    });
+
+    canvas.addEventListener("pointermove", event => {
+      if (sweepMode !== "none") return;
+
+      if (probeDragging && event.pointerId === probePointerId) {
+        const p = canvasToContourWorld(event.clientX, event.clientY);
+        setProbePoint(p.x1, p.x2);
+        draw();
+        return;
+      }
+
+      if (!selectionDrag || event.pointerId !== selectionDrag.pointerId) return;
+
+      const p = canvasToContourWorld(event.clientX, event.clientY);
+      selectionDrag.x1 = clamp(p.px, panels.contour.plotX, panels.contour.plotX + panels.contour.plotW);
+      selectionDrag.y1 = clamp(p.py, panels.contour.plotY, panels.contour.plotY + panels.contour.plotH);
+      selectionDrag.moved = Math.hypot(selectionDrag.x1 - selectionDrag.x0, selectionDrag.y1 - selectionDrag.y0) > 4;
+      draw();
+    });
+
+    function finishPointer(event) {
+      if (sweepMode !== "none") return;
+
+      if (probeDragging && event.pointerId === probePointerId) {
+        if (canvas.hasPointerCapture(event.pointerId)) {
+          canvas.releasePointerCapture(event.pointerId);
+        }
+        probeDragging = false;
+        probePointerId = null;
+        draw();
+        return;
+      }
+
+      if (!selectionDrag || event.pointerId !== selectionDrag.pointerId) return;
+
+      if (canvas.hasPointerCapture(event.pointerId)) {
+        canvas.releasePointerCapture(event.pointerId);
+      }
+
+      const drag = selectionDrag;
+      selectionDrag = null;
+
+      if (!drag.moved) {
+        setProbePoint(drag.startX1, drag.startX2);
+        draw();
+        return;
+      }
+
+      const rectSelection = handlesInRect(drag);
+      const next = drag.shiftKey ? new Set(selected) : new Set();
+
+      for (const key of rectSelection) {
+        next.add(key);
+      }
+
+      setSelection(next);
+      draw();
+    }
+
+    canvas.addEventListener("pointerup", finishPointer);
+    canvas.addEventListener("pointercancel", finishPointer);
+
+    deltaZInput.addEventListener("pointerdown", () => {
+      if (sweepMode !== "none") return;
+      if (selected.size > 0) captureSliderBase();
+    });
+
+    deltaZInput.addEventListener("input", () => {
+      if (sweepMode === "none") applyDeltaZ();
+    });
+    deltaZInput.addEventListener("change", () => {
+      if (sweepMode === "none") finishSliderEdit();
+    });
+    deltaZInput.addEventListener("pointerup", () => {
+      if (sweepMode === "none") finishSliderEdit();
+    });
+    deltaZInput.addEventListener("keyup", event => {
+      if (sweepMode === "none" && event.key === "Enter") finishSliderEdit();
+    });
+
+    resetHeightsButton.addEventListener("click", () => {
+      if (sweepMode !== "none") return;
+      resetHeights(false);
+    });
+
+    clearSelectionButton.addEventListener("click", () => {
+      if (sweepMode === "none") clearSelection();
+    });
+
+    sweepP1Button.addEventListener("click", () => {
+      startSweep("p1");
+    });
+
+    sweepP2Button.addEventListener("click", () => {
+      startSweep("p2");
+    });
+
+    stopSweepButton.addEventListener("click", () => {
+      stopSweep();
+      draw();
+    });
+
+    window.addEventListener("keydown", event => {
+      if (sweepMode === "none" && event.key === "Escape") clearSelection();
+    });
+
+    window.addEventListener("resize", draw);
+
+    fitCanvasToDisplay();
+    initializeGrid(7);
+  </script>
+</body>
+</html>

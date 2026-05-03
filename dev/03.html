@@ -1,0 +1,261 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Gaussian Process Plot</title>
+  <style>
+    body {
+      margin: 24px;
+      font-family: Georgia, "Times New Roman", serif;
+      color: #1f2933;
+      background:
+        radial-gradient(circle at top left, rgba(255, 217, 102, 0.35), transparent 34%),
+        linear-gradient(135deg, #f8faf6 0%, #edf4f2 100%);
+    }
+
+    main {
+      max-width: 900px;
+      margin: 0 auto;
+    }
+
+    h1 {
+      margin-bottom: 8px;
+      font-size: 32px;
+    }
+
+    p {
+      line-height: 1.7;
+    }
+
+    canvas {
+      width: 100%;
+      height: auto;
+      display: block;
+      margin-top: 20px;
+      background: rgba(255, 255, 255, 0.92);
+      border: 1px solid #c9d6d2;
+      box-shadow: 0 18px 45px rgba(31, 41, 51, 0.12);
+    }
+
+    .panel {
+      margin-top: 18px;
+      padding: 14px 16px;
+      background: rgba(255, 255, 255, 0.68);
+      border: 1px solid rgba(105, 129, 123, 0.25);
+    }
+
+    code {
+      padding: 2px 5px;
+      background: #eef3ef;
+      border-radius: 4px;
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Gaussian Process Regression</h1>
+    <p>
+      We use n = 5, t_i = i - 3, y_i = 0.25 t_i^2.
+      The curve is mu(t) = k(t)^T alpha, where alpha is computed from
+      (K + lambda I) alpha = y.
+    </p>
+
+    <canvas id="plot" width="900" height="520"></canvas>
+
+    <div class="panel">
+      <div><code>lengthScale = 1.0</code></div>
+      <div><code>sigmaF = 1.0</code></div>
+      <div><code>lambda = 1e-6</code></div>
+    </div>
+  </main>
+
+  <script>
+    const n = 5;
+    const lengthScale = 1.0;
+    const sigmaF = 1.0;
+    const lambda = 1e-6;
+
+    const trainT = [];
+    const trainY = [];
+
+    for (let i = 1; i <= n; i++) {
+      const t = i - 3;
+      trainT.push(t);
+      trainY.push(0.25 * t ** 2);
+    }
+
+    function kernel(t1, t2) {
+      const diff = t1 - t2;
+      return sigmaF ** 2 * Math.exp(-(diff ** 2) / (2 * lengthScale ** 2));
+    }
+
+    function buildKernelMatrix(ts) {
+      return ts.map((ti, i) =>
+        ts.map((tj, j) => kernel(ti, tj) + (i === j ? lambda : 0))
+      );
+    }
+
+    function solveLinearSystem(A, b) {
+      const size = A.length;
+      const M = A.map((row, i) => [...row, b[i]]);
+
+      for (let col = 0; col < size; col++) {
+        let pivotRow = col;
+
+        for (let row = col + 1; row < size; row++) {
+          if (Math.abs(M[row][col]) > Math.abs(M[pivotRow][col])) {
+            pivotRow = row;
+          }
+        }
+
+        [M[col], M[pivotRow]] = [M[pivotRow], M[col]];
+
+        const pivot = M[col][col];
+        if (Math.abs(pivot) < 1e-12) {
+          throw new Error("The regularized kernel matrix is singular.");
+        }
+
+        for (let j = col; j <= size; j++) {
+          M[col][j] /= pivot;
+        }
+
+        for (let row = 0; row < size; row++) {
+          if (row === col) continue;
+
+          const factor = M[row][col];
+          for (let j = col; j <= size; j++) {
+            M[row][j] -= factor * M[col][j];
+          }
+        }
+      }
+
+      return M.map(row => row[size]);
+    }
+
+    function dot(a, b) {
+      return a.reduce((sum, value, i) => sum + value * b[i], 0);
+    }
+
+    const Kreg = buildKernelMatrix(trainT);
+    const alpha = solveLinearSystem(Kreg, trainY);
+
+    function mu(t) {
+      const kVector = trainT.map(ti => kernel(t, ti));
+      return dot(kVector, alpha);
+    }
+
+    const plotT = [];
+    const plotY = [];
+
+    for (let t = -3; t <= 3.0000001; t += 0.01) {
+      plotT.push(t);
+      plotY.push(mu(t));
+    }
+
+    function drawPlot() {
+      const canvas = document.getElementById("plot");
+      const ctx = canvas.getContext("2d");
+      const width = canvas.width;
+      const height = canvas.height;
+      const padding = 62;
+
+      const xMin = Math.min(...plotT, ...trainT);
+      const xMax = Math.max(...plotT, ...trainT);
+      const yMin = Math.min(...plotY, ...trainY) - 0.1;
+      const yMax = Math.max(...plotY, ...trainY) + 0.1;
+
+      function xToCanvas(x) {
+        return padding + ((x - xMin) / (xMax - xMin)) * (width - padding * 2);
+      }
+
+      function yToCanvas(y) {
+        return height - padding - ((y - yMin) / (yMax - yMin)) * (height - padding * 2);
+      }
+
+      ctx.clearRect(0, 0, width, height);
+
+      ctx.strokeStyle = "#d6dedb";
+      ctx.lineWidth = 1;
+      for (let x = Math.ceil(xMin); x <= Math.floor(xMax); x++) {
+        ctx.beginPath();
+        ctx.moveTo(xToCanvas(x), padding);
+        ctx.lineTo(xToCanvas(x), height - padding);
+        ctx.stroke();
+      }
+
+      for (let y = 0; y <= yMax; y += 0.25) {
+        ctx.beginPath();
+        ctx.moveTo(padding, yToCanvas(y));
+        ctx.lineTo(width - padding, yToCanvas(y));
+        ctx.stroke();
+      }
+
+      ctx.strokeStyle = "#6b7f79";
+      ctx.lineWidth = 1.4;
+      ctx.strokeRect(padding, padding, width - padding * 2, height - padding * 2);
+
+      ctx.strokeStyle = "#293241";
+      ctx.beginPath();
+      ctx.moveTo(padding, yToCanvas(0));
+      ctx.lineTo(width - padding, yToCanvas(0));
+      ctx.moveTo(xToCanvas(0), padding);
+      ctx.lineTo(xToCanvas(0), height - padding);
+      ctx.stroke();
+
+      ctx.strokeStyle = "#d95d39";
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      plotT.forEach((t, i) => {
+        const x = xToCanvas(t);
+        const y = yToCanvas(plotY[i]);
+
+        if (i === 0) {
+          ctx.moveTo(x, y);
+        } else {
+          ctx.lineTo(x, y);
+        }
+      });
+      ctx.stroke();
+
+      trainT.forEach((t, i) => {
+        const x = xToCanvas(t);
+        const y = yToCanvas(trainY[i]);
+
+        ctx.fillStyle = "#1f7a8c";
+        ctx.beginPath();
+        ctx.arc(x, y, 7, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.strokeStyle = "white";
+        ctx.lineWidth = 2;
+        ctx.stroke();
+      });
+
+      ctx.fillStyle = "#1f2933";
+      ctx.font = "16px Georgia, serif";
+      ctx.fillText("training points", padding + 10, padding + 24);
+      ctx.fillStyle = "#1f7a8c";
+      ctx.beginPath();
+      ctx.arc(padding + 145, padding + 18, 6, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = "#1f2933";
+      ctx.fillText("GP mean curve", padding + 10, padding + 50);
+      ctx.strokeStyle = "#d95d39";
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(padding + 135, padding + 45);
+      ctx.lineTo(padding + 190, padding + 45);
+      ctx.stroke();
+
+      ctx.fillStyle = "#1f2933";
+      ctx.font = "15px Georgia, serif";
+      ctx.fillText("t", width - padding + 16, yToCanvas(0) + 5);
+      ctx.fillText("y", xToCanvas(0) + 10, padding - 18);
+    }
+
+    drawPlot();
+  </script>
+</body>
+</html>

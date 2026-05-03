@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Quadratic B-spline Plot</title>
+  <style>
+    body {
+      margin: 24px;
+      font-family: Georgia, "Times New Roman", serif;
+      color: #222831;
+      background:
+        radial-gradient(circle at 18% 8%, rgba(117, 190, 218, 0.32), transparent 30%),
+        linear-gradient(135deg, #fbfbf8 0%, #eef5f4 100%);
+    }
+
+    main {
+      max-width: 900px;
+      margin: 0 auto;
+    }
+
+    h1 {
+      margin-bottom: 8px;
+      font-size: 32px;
+    }
+
+    p {
+      line-height: 1.7;
+    }
+
+    canvas {
+      width: 100%;
+      height: auto;
+      display: block;
+      margin-top: 20px;
+      background: rgba(255, 255, 255, 0.94);
+      border: 1px solid #cbd7d5;
+      box-shadow: 0 18px 45px rgba(34, 40, 49, 0.12);
+    }
+
+    .panel {
+      margin-top: 18px;
+      padding: 14px 16px;
+      background: rgba(255, 255, 255, 0.72);
+      border: 1px solid rgba(90, 112, 119, 0.25);
+    }
+
+    code {
+      padding: 2px 5px;
+      background: #eef3f1;
+      border-radius: 4px;
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Quadratic B-spline</h1>
+    <p>
+      m = 5, n = 2, x0 = -2, x4 = 2. The blue points are the chosen
+      (xi, yi), and the red curve is g(t) plotted against x = x0 + t(x4 - x0).
+    </p>
+
+    <canvas id="plot" width="900" height="520"></canvas>
+
+    <div class="panel" id="dataPanel"></div>
+  </main>
+
+  <script>
+    const m = 5;
+    const n = 2;
+
+    const points = [
+      { x: -2.0, y: 0.2 },
+      { x: -1.1, y: 1.6 },
+      { x: 0.1, y: -0.5 },
+      { x: 1.1, y: 0.9 },
+      { x: 2.0, y: 1.2 }
+    ];
+
+    const x0 = points[0].x;
+    const xLast = points[m - 1].x;
+    const knots = points.map(point => tau(point.x));
+
+    function tau(x) {
+      return (x - x0) / (xLast - x0);
+    }
+
+    function xFromTau(t) {
+      return x0 + t * (xLast - x0);
+    }
+
+    function b(j, k, t) {
+      if (k === 0) {
+        return knots[j] <= t && t < knots[j + 1] ? 1 : 0;
+      }
+
+      const leftDenominator = knots[j + k] - knots[j];
+      const rightDenominator = knots[j + k + 1] - knots[j + 1];
+      const left = leftDenominator === 0
+        ? 0
+        : ((t - knots[j]) / leftDenominator) * b(j, k - 1, t);
+      const right = rightDenominator === 0
+        ? 0
+        : ((knots[j + k + 1] - t) / rightDenominator) * b(j + 1, k - 1, t);
+
+      return left + right;
+    }
+
+    function g(t) {
+      let value = 0;
+
+      for (let i = 0; i <= m - n - 2; i++) {
+        value += points[i].y * b(i, n, t);
+      }
+
+      return value;
+    }
+
+    const curve = [];
+    const sampleCount = 500;
+
+    for (let index = 0; index <= sampleCount; index++) {
+      const t = index / sampleCount;
+      const tForBasis = t === 1 ? 1 - Number.EPSILON : t;
+      curve.push({
+        x: xFromTau(t),
+        y: g(tForBasis)
+      });
+    }
+
+    function drawPlot() {
+      const canvas = document.getElementById("plot");
+      const ctx = canvas.getContext("2d");
+      const width = canvas.width;
+      const height = canvas.height;
+      const padding = 64;
+
+      const xs = [...points.map(point => point.x), ...curve.map(point => point.x)];
+      const ys = [...points.map(point => point.y), ...curve.map(point => point.y), -1, 2];
+      const xMin = Math.min(...xs);
+      const xMax = Math.max(...xs);
+      const yMin = Math.min(...ys) - 0.15;
+      const yMax = Math.max(...ys) + 0.15;
+
+      function xToCanvas(x) {
+        return padding + ((x - xMin) / (xMax - xMin)) * (width - padding * 2);
+      }
+
+      function yToCanvas(y) {
+        return height - padding - ((y - yMin) / (yMax - yMin)) * (height - padding * 2);
+      }
+
+      ctx.clearRect(0, 0, width, height);
+
+      ctx.strokeStyle = "#d8e0df";
+      ctx.lineWidth = 1;
+
+      for (let x = Math.ceil(xMin); x <= Math.floor(xMax); x++) {
+        ctx.beginPath();
+        ctx.moveTo(xToCanvas(x), padding);
+        ctx.lineTo(xToCanvas(x), height - padding);
+        ctx.stroke();
+      }
+
+      for (let y = -1; y <= 2.000001; y += 0.5) {
+        ctx.beginPath();
+        ctx.moveTo(padding, yToCanvas(y));
+        ctx.lineTo(width - padding, yToCanvas(y));
+        ctx.stroke();
+      }
+
+      ctx.strokeStyle = "#657577";
+      ctx.lineWidth = 1.4;
+      ctx.strokeRect(padding, padding, width - padding * 2, height - padding * 2);
+
+      ctx.strokeStyle = "#2c3333";
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.moveTo(padding, yToCanvas(0));
+      ctx.lineTo(width - padding, yToCanvas(0));
+      ctx.moveTo(xToCanvas(0), padding);
+      ctx.lineTo(xToCanvas(0), height - padding);
+      ctx.stroke();
+
+      ctx.strokeStyle = "#d44d35";
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+
+      curve.forEach((point, index) => {
+        const x = xToCanvas(point.x);
+        const y = yToCanvas(point.y);
+
+        if (index === 0) {
+          ctx.moveTo(x, y);
+        } else {
+          ctx.lineTo(x, y);
+        }
+      });
+
+      ctx.stroke();
+
+      points.forEach((point, index) => {
+        const x = xToCanvas(point.x);
+        const y = yToCanvas(point.y);
+
+        ctx.fillStyle = "#0f7894";
+        ctx.beginPath();
+        ctx.arc(x, y, 7, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.strokeStyle = "white";
+        ctx.lineWidth = 2;
+        ctx.stroke();
+
+        ctx.fillStyle = "#222831";
+        ctx.font = "14px Georgia, serif";
+        ctx.fillText(`P${index}`, x + 10, y - 10);
+      });
+
+      ctx.fillStyle = "#222831";
+      ctx.font = "15px Georgia, serif";
+      ctx.fillText("x", width - padding + 16, yToCanvas(0) + 5);
+      ctx.fillText("y", xToCanvas(0) + 10, padding - 18);
+
+      ctx.fillText("B-spline curve", padding + 12, padding + 24);
+      ctx.strokeStyle = "#d44d35";
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(padding + 128, padding + 19);
+      ctx.lineTo(padding + 184, padding + 19);
+      ctx.stroke();
+
+      ctx.fillStyle = "#222831";
+      ctx.fillText("points", padding + 12, padding + 50);
+      ctx.fillStyle = "#0f7894";
+      ctx.beginPath();
+      ctx.arc(padding + 70, padding + 45, 6, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    function writeDataPanel() {
+      const panel = document.getElementById("dataPanel");
+      const pointText = points
+        .map((point, index) => `P${index}=(${point.x.toFixed(1)}, ${point.y.toFixed(1)}), t${index}=${knots[index].toFixed(3)}`)
+        .join("<br>");
+
+      panel.innerHTML = `
+        <div><code>${pointText}</code></div>
+        <div><code>g(t) = y0 b0,2(t) + y1 b1,2(t)</code></div>
+      `;
+    }
+
+    drawPlot();
+    writeDataPanel();
+  </script>
+</body>
+</html>

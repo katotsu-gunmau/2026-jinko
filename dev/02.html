@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>MATLAB Code in JavaScript</title>
+  <style>
+    body {
+      font-family: sans-serif;
+      margin: 24px;
+      background: #f7f7f7;
+      color: #222;
+    }
+
+    canvas {
+      width: 100%;
+      max-width: 800px;
+      height: 420px;
+      display: block;
+      background: white;
+      border: 1px solid #ccc;
+    }
+
+    code {
+      background: #eee;
+      padding: 2px 5px;
+      border-radius: 4px;
+    }
+  </style>
+</head>
+<body>
+  <h1>Compute and Plot with JavaScript</h1>
+  <p>
+    This page computes <code>teas_grid = -3:0.01:3</code> and
+    <code>ys_grid = fh_orac(teas_grid)</code> in JavaScript.
+  </p>
+
+  <canvas id="plot" width="800" height="420"></canvas>
+
+  <script>
+    // MATLAB:
+    // fh_feaext = @(tea1)[ sin(3 * tea1); cos(0.8 * tea1); tea1.^2; ones(1,numel(tea1))];
+    // w_orac  = [4,1,-1.5,0.0]';
+    const wOrac = [4, 1, -1.5, 0.0];
+    const nfeas = wOrac.length;
+
+    function feaext(tea1) {
+      return [
+        Math.sin(3 * tea1),
+        Math.cos(0.8 * tea1),
+        tea1 ** 2,
+        1
+      ];
+    }
+
+    function orac(tea1) {
+      const features = feaext(tea1);
+      let y = 0;
+
+      for (let i = 0; i < nfeas; i++) {
+        y += wOrac[i] * features[i];
+      }
+
+      return y;
+    }
+
+    const teasGrid = [];
+    const ysGrid = [];
+
+    for (let tea = -3; tea <= 3.0000001; tea += 0.01) {
+      teasGrid.push(tea);
+      ysGrid.push(orac(tea));
+    }
+
+    function drawPlot(xs, ys) {
+      const canvas = document.getElementById("plot");
+      const ctx = canvas.getContext("2d");
+      const width = canvas.width;
+      const height = canvas.height;
+      const padding = 50;
+
+      const xMin = Math.min(...xs);
+      const xMax = Math.max(...xs);
+      const yMin = Math.min(...ys);
+      const yMax = Math.max(...ys);
+
+      function xToCanvas(x) {
+        return padding + ((x - xMin) / (xMax - xMin)) * (width - padding * 2);
+      }
+
+      function yToCanvas(y) {
+        return height - padding - ((y - yMin) / (yMax - yMin)) * (height - padding * 2);
+      }
+
+      ctx.clearRect(0, 0, width, height);
+
+      // Axis lines.
+      ctx.strokeStyle = "#999";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(padding, yToCanvas(0));
+      ctx.lineTo(width - padding, yToCanvas(0));
+      ctx.moveTo(xToCanvas(0), padding);
+      ctx.lineTo(xToCanvas(0), height - padding);
+      ctx.stroke();
+
+      // Plot frame.
+      ctx.strokeStyle = "#ccc";
+      ctx.strokeRect(padding, padding, width - padding * 2, height - padding * 2);
+
+      // Curve.
+      ctx.strokeStyle = "#0066cc";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+
+      for (let i = 0; i < xs.length; i++) {
+        const cx = xToCanvas(xs[i]);
+        const cy = yToCanvas(ys[i]);
+
+        if (i === 0) {
+          ctx.moveTo(cx, cy);
+        } else {
+          ctx.lineTo(cx, cy);
+        }
+      }
+
+      ctx.stroke();
+
+      // Labels.
+      ctx.fillStyle = "#333";
+      ctx.font = "14px sans-serif";
+      ctx.fillText("tea1", width - padding + 8, yToCanvas(0) + 4);
+      ctx.fillText("y", xToCanvas(0) + 8, padding - 12);
+      ctx.fillText(`x: ${xMin.toFixed(1)} to ${xMax.toFixed(1)}`, padding, height - 16);
+      ctx.fillText(`y: ${yMin.toFixed(2)} to ${yMax.toFixed(2)}`, padding + 140, height - 16);
+    }
+
+    drawPlot(teasGrid, ysGrid);
+  </script>
+</body>
+</html>
